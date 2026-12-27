@@ -82,22 +82,50 @@ app.get("/api/lessons", (_req, res) => {
   });
 });
 
+app.post("/api/lesson", async (req, res) => {
+  const t0 = Date.now();
+  try {
+    const topic = String(req.body?.topic || "").trim();
+    const level = String(req.body?.level || "Intermediate").trim();
+    const count = Number(req.body?.count) || 5;
+    const history = Array.isArray(req.body?.history) ? req.body.history : [];
+    if (!topic) {
+      return res.status(400).json({ error: "Please enter a topic for the lesson." });
+    }
+    const result = await sarvam.generateLesson({ topic, level, count, history });
+    res.json({
+      demo: !sarvam.isLive(),
+      lesson: result.lesson,
+      brain: result.brain,
+      source: result.source,
+      timings: {
+        chatMs: result.chatMs || 0,
+        totalMs: Date.now() - t0,
+      },
+    });
+  } catch (error) {
+    sendError(res, error, 502);
+  }
+});
+
 app.post("/api/tts", async (req, res) => {
+  const t0 = Date.now();
   try {
     const text = String(req.body?.text || "").trim();
     const gurmukhi = String(req.body?.gurmukhi || "").trim();
     const rawPace = req.body?.pace;
     const pace = rawPace === "slow" ? "slow" : rawPace === undefined || rawPace === "normal" ? "normal" : sarvam.resolvePace(rawPace);
     const languageCode = req.body?.languageCode === "en-IN" ? "en-IN" : "pa-IN";
+    const codec = req.body?.codec === "wav" ? "wav" : "mp3";
     if (!text && !gurmukhi) {
       return res.status(400).json({ error: "Nothing to speak." });
     }
     if (!sarvam.isLive()) {
-      return res.json({ demo: true, pace, text: text || gurmukhi });
+      return res.json({ demo: true, pace, text: text || gurmukhi, ttsMs: 0 });
     }
     const spoken = languageCode === "pa-IN" && gurmukhi ? gurmukhi : text;
-    const audio = await sarvam.synthesize({ text: spoken, languageCode, pace });
-    res.json({ demo: false, ...audio });
+    const audio = await sarvam.synthesize({ text: spoken, languageCode, pace, codec });
+    res.json({ demo: false, ...audio, ttsMs: Date.now() - t0 });
   } catch (error) {
     sendError(res, error, 502);
   }
@@ -142,10 +170,11 @@ app.post("/api/evaluate", upload.single("audio"), async (req, res) => {
 });
 
 app.post("/api/converse", upload.single("audio"), async (req, res) => {
+  const t0 = Date.now();
+  let sttMs = 0;
+  let ttsMs = 0;
   let prepared = null;
   try {
-    // The browser sends history as a JSON string inside FormData; JSON requests may
-    // send it as an array. Accept both.
     let history = [];
     const rawHistory = req.body?.history;
     if (Array.isArray(rawHistory)) {
@@ -163,30 +192,44 @@ app.post("/api/converse", upload.single("audio"), async (req, res) => {
     let heardGurmukhi = "";
 
     if (sarvam.isLive() && req.file) {
+      const sttStart = Date.now();
       prepared = await speechFromUpload(req.file);
       const heard = await sarvam.transcribeFreeTalk(prepared.outputPath);
       heardRoman = heard.roman || heard.gurmukhi;
       heardGurmukhi = heard.gurmukhi;
+      sttMs = Date.now() - sttStart;
     } else if (!sarvam.isLive() && !typed) {
       heardRoman = "";
     }
 
-    // Optional explicit practice sentence from the browser, if it is tracking one.
     let targetPhrase = req.body?.targetPhrase;
     if (typeof targetPhrase === "string" && targetPhrase.trim().startsWith("{")) {
       try {
         targetPhrase = JSON.parse(targetPhrase);
       } catch {
-        // Keep the raw string; converse normalizes it.
+        // Keep raw string
       }
     }
 
-    const reply = await sarvam.converse({ heardRoman, heardGurmukhi, history, targetPhrase });
+    const deferAudio =
+      req.body?.deferAudio === true ||
+      req.body?.deferAudio === "true" ||
+      req.body?.deferAudio === "1";
+
+    const forceLesson =
+      req.body?.forceLesson === true ||
+      req.body?.forceLesson === "true" ||
+      req.body?.forceLesson === "1";
+
+    const reply = await sarvam.converse({ heardRoman, heardGurmukhi, history, targetPhrase, forceLesson });
+    const chatMs = typeof reply.chatMs === "number" ? reply.chatMs : 0;
     const pace = sarvam.resolvePace(req.body?.pace);
-    // Bundle the spoken reply audio so Track 4 does not need a second /api/tts round trip.
-    // If TTS fails, still return the text reply.
+
+    // When deferAudio is true, return the text/lesson JSON immediately so the client
+    // can display the reply right away and stream/fetch MP3 TTS in parallel.
     let audio = {};
-    if (sarvam.isLive()) {
+    if (sarvam.isLive() && !deferAudio) {
+      const ttsStart = Date.now();
       try {
         const spoken = String(reply.ttsText || reply.spokenText || reply.replyRoman || "").trim();
         if (spoken) {
@@ -194,21 +237,29 @@ app.post("/api/converse", upload.single("audio"), async (req, res) => {
             text: spoken,
             languageCode: reply.ttsLanguage === "en-IN" ? "en-IN" : "pa-IN",
             pace,
-            // MP3 is ~3x smaller than WAV and came back faster from Sarvam in local tests.
             codec: "mp3",
           });
           audio = {
             audioBase64: made.audioBase64,
-            audioMime: made.mimeType || "audio/wav",
+            audioMime: made.mimeType || "audio/mpeg",
             mimeType: made.mimeType || "audio/mpeg",
             audioPace: made.pace || pace,
           };
         }
       } catch (ttsError) {
-        console.warn("Track 4 TTS failed; returning text reply only:", ttsError.message);
+        console.warn("Converse TTS failed; returning text reply only:", ttsError.message);
       }
+      ttsMs = Date.now() - ttsStart;
     }
-    res.json({ demo: !sarvam.isLive(), ...reply, ...audio });
+
+    const totalMs = Date.now() - t0;
+    res.json({
+      demo: !sarvam.isLive(),
+      ...reply,
+      ...audio,
+      audioDeferred: Boolean(deferAudio),
+      timings: { sttMs, chatMs, ttsMs, totalMs },
+    });
   } catch (error) {
     sendError(res, error, 502);
   } finally {
