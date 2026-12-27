@@ -145,7 +145,7 @@ app.post("/api/converse", upload.single("audio"), async (req, res) => {
 
     if (sarvam.isLive() && req.file) {
       prepared = await speechFromUpload(req.file);
-      const heard = await sarvam.transcribePunjabi(prepared.outputPath);
+      const heard = await sarvam.transcribeFreeTalk(prepared.outputPath);
       heardRoman = heard.roman || heard.gurmukhi;
       heardGurmukhi = heard.gurmukhi;
     } else if (!sarvam.isLive() && !typed) {
