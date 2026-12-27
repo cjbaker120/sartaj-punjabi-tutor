@@ -74,7 +74,8 @@ app.post("/api/tts", async (req, res) => {
   try {
     const text = String(req.body?.text || "").trim();
     const gurmukhi = String(req.body?.gurmukhi || "").trim();
-    const pace = req.body?.pace === "slow" ? "slow" : "normal";
+    const rawPace = req.body?.pace;
+    const pace = rawPace === "slow" ? "slow" : rawPace === undefined || rawPace === "normal" ? "normal" : sarvam.resolvePace(rawPace);
     const languageCode = req.body?.languageCode === "en-IN" ? "en-IN" : "pa-IN";
     if (!text && !gurmukhi) {
       return res.status(400).json({ error: "Nothing to speak." });
@@ -159,6 +160,7 @@ app.post("/api/converse", upload.single("audio"), async (req, res) => {
     }
 
     const reply = await sarvam.converse({ heardRoman, heardGurmukhi, history });
+    const pace = sarvam.resolvePace(req.body?.pace);
     // Bundle the spoken reply audio so Track 4 does not need a second /api/tts round trip.
     // If TTS fails, still return the text reply.
     let audio = {};
@@ -169,12 +171,15 @@ app.post("/api/converse", upload.single("audio"), async (req, res) => {
           const made = await sarvam.synthesize({
             text: spoken,
             languageCode: reply.ttsLanguage === "en-IN" ? "en-IN" : "pa-IN",
-            pace: "normal",
+            pace,
+            // MP3 is ~3x smaller than WAV and came back faster from Sarvam in local tests.
+            codec: "mp3",
           });
           audio = {
             audioBase64: made.audioBase64,
             audioMime: made.mimeType || "audio/wav",
-            mimeType: made.mimeType || "audio/wav",
+            mimeType: made.mimeType || "audio/mpeg",
+            audioPace: made.pace || pace,
           };
         }
       } catch (ttsError) {
