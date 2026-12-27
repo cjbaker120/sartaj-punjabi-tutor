@@ -695,3 +695,38 @@ h2 { font-size: 28px; }
 .reply-pill:active {
   transform: scale(0.97);
 }
+
+/* Track 4: speaking speed slider */
+.speed-control {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.speed-control input[type="range"] {
+  width: min(220px, 55vw);
+  accent-color: var(--saffron-deep);
+  cursor: pointer;
+}
+
+.speed-control output {
+  min-width: 44px;
+  text-align: left;
+  color: var(--saffron-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.reply-pill:disabled {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.reply-pill.is-working {
+  border-color: rgba(196, 81, 26, 0.6);
+  color: var(--saffron-deep);
+}

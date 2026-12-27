@@ -17,6 +17,8 @@ const state = {
   maxTimer: null,
   lastResult: null,
   talkHistory: [],
+  talkRequestInFlight: false,
+  talkPace: 1,
   audio: null,
   busy: false,
 };
@@ -296,7 +298,7 @@ function addReplyActions(bubble, reply, cols) {
   replay.textContent = "Replay";
   replay.setAttribute("aria-label", "Replay what Sartaj said");
   replay.addEventListener("click", () => {
-    playTrack4Reply(reply);
+    replayTrack4Reply(reply);
   });
   actions.appendChild(replay);
 
@@ -308,7 +310,7 @@ function addReplyActions(bubble, reply, cols) {
     breakdown.setAttribute("aria-label", "Break this sentence down word by word");
     breakdown.addEventListener("click", () => {
       const phrase = roman && script ? `${roman} (${script})` : roman || script;
-      submitTalk({ transcript: `Break down this sentence word by word: ${phrase}` });
+      requestBreakdown(breakdown, phrase);
     });
     actions.appendChild(breakdown);
   }
@@ -584,9 +586,70 @@ function isBlankTranscript(text) {
 // Returns { outcome: "ok" | "empty" | "error" | "cancelled", message? }.
 // handsFree = true routes status text to the hands-free pill and treats a blank
 // transcript as "empty" instead of showing a reply or an error.
-async function submitTalk({ blob, transcript, handsFree = false, token = 0 }) {
+// Break down pill: always gives instant visible feedback, interrupts Sartaj's current
+// audio, pauses hands-free capture while the breakdown runs, then resumes listening.
+async function requestBreakdown(button, phrase) {
+  if (state.talkRequestInFlight) {
+    if (!hf.active) els.talkStatus.textContent = "Sartaj is still answering… one moment.";
+    return;
+  }
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "Breaking down…";
+  button.classList.add("is-working");
+  const wasHandsFree = hf.active;
+  if (wasHandsFree) {
+    hf.paused = true;
+    clearHandsFreeTimers();
+    stopHandsFreeRecorderSilently();
+    setHandsFreeState("thinking", "Breaking down…");
+  } else {
+    els.talkStatus.textContent = "Breaking down…";
+  }
+  stopAudio();
+  // Only a reply still playing could be holding busy now; the request itself is done.
+  state.busy = false;
+  try {
+    await submitTalk({ transcript: `Break down this sentence word by word: ${phrase}`, breakdown: true });
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+    button.classList.remove("is-working");
+    if (wasHandsFree && hf.active) {
+      hf.paused = false;
+      scheduleHandsFreeListen(hf.token, HF_ECHO_SETTLE_MS);
+    } else if (hf.paused) {
+      hf.paused = false;
+    }
+  }
+}
+
+async function replayTrack4Reply(reply) {
+  // Replay at the slider's current speed. Stop hands-free capture meanwhile so
+  // Sartaj's voice is not recorded as Clayton speaking, then listen again.
+  const wasHandsFree = hf.active;
+  if (wasHandsFree) {
+    hf.paused = true;
+    clearHandsFreeTimers();
+    stopHandsFreeRecorderSilently();
+    setHandsFreeState("speaking", "Replaying…");
+  }
+  try {
+    await playTrack4Reply(reply);
+  } finally {
+    if (wasHandsFree && hf.active) {
+      hf.paused = false;
+      scheduleHandsFreeListen(hf.token, HF_ECHO_SETTLE_MS);
+    } else if (hf.paused) {
+      hf.paused = false;
+    }
+  }
+}
+
+async function submitTalk({ blob, transcript, handsFree = false, token = 0, breakdown = false }) {
   if (state.busy) return { outcome: "busy" };
   state.busy = true;
+  state.talkRequestInFlight = true;
   const stale = () => handsFree && (!hf.active || token !== hf.token);
   const setStatus = (text) => {
     if (handsFree) return;
@@ -606,6 +669,8 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0 }) {
     if (heard) form.set("transcript", heard);
     if (blob) form.set("audio", blob, blob.type.includes("mp4") ? "speech.mp4" : "speech.webm");
     form.set("history", JSON.stringify(state.talkHistory));
+    form.set("pace", String(state.talkPace));
+    if (!handsFree && !breakdown) els.talkStatus.textContent = "Sartaj is thinking…";
     const response = await fetch("/api/converse", {
       method: "POST",
       body: form,
@@ -613,6 +678,7 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0 }) {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Sartaj could not reply.");
+    state.talkRequestInFlight = false;
     if (stale()) return { outcome: "cancelled" };
     if (handsFree && isBlankTranscript(data.heardRoman || heard) && isBlankTranscript(data.heardGurmukhi)) {
       return { outcome: "empty" };
@@ -656,6 +722,7 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0 }) {
     return { outcome: "error", message: error.message };
   } finally {
     state.busy = false;
+    state.talkRequestInFlight = false;
   }
 }
 
@@ -760,11 +827,20 @@ async function playServerSpeech({ text, gurmukhi, pace, languageCode, signal, us
   await playAudioBase64({ audioBase64: data.audioBase64, mimeType: data.mimeType || data.audioMime, useShared });
 }
 
-async function playAudioBase64({ audioBase64, mimeType, useShared = false }) {
+function track4PlaybackRate(clipPace) {
+  const generated = Number(clipPace) > 0 ? Number(clipPace) : 1;
+  return Math.min(2, Math.max(0.5, state.talkPace / generated));
+}
+
+async function playAudioBase64({ audioBase64, mimeType, useShared = false, playbackRate = 1 }) {
   if (!audioBase64) return;
   const audio = useShared ? getSharedPlayer() : new Audio();
   audio.muted = false;
   audio.src = `data:${mimeType || "audio/wav"};base64,${audioBase64}`;
+  // Set the rate after src: loading a new source resets playbackRate to 1.
+  audio.preservesPitch = true;
+  audio.defaultPlaybackRate = playbackRate;
+  audio.playbackRate = playbackRate;
   state.audio = audio;
   await new Promise((resolve) => {
     let settled = false;
@@ -827,15 +903,16 @@ async function playCoaching(data) {
 const HF_POLL_MS = 60;
 const HF_CALIBRATE_MS = 350;
 const HF_SPEECH_CONFIRM_MS = 180;
-const HF_SILENCE_MS = 1000;
+const HF_SILENCE_MS = 680;
 const HF_IDLE_RESET_MS = 15000;
 const HF_MAX_TURN_MS = 25000;
-const HF_ECHO_SETTLE_MS = 180;
+const HF_ECHO_SETTLE_MS = 100;
 
 const hf = {
   active: false,
   token: 0,
   phase: "idle", // idle | listening | hearing | thinking | speaking | note
+  paused: false, // true while a Break down / Replay button turn uses the conversation
   stream: null,
   audioCtx: null,
   analyser: null,
@@ -964,8 +1041,9 @@ async function playTrack4Reply(data, { handsFree = false, token = 0 } = {}) {
     try {
       await playAudioBase64({
         audioBase64: bundled,
-        mimeType: data.audioMime || data.mimeType || "audio/wav",
+        mimeType: data.audioMime || data.mimeType || "audio/mpeg",
         useShared: handsFree,
+        playbackRate: track4PlaybackRate(data.audioPace),
       });
       return;
     } catch {
@@ -979,7 +1057,7 @@ async function playTrack4Reply(data, { handsFree = false, token = 0 } = {}) {
     await playServerSpeech({
       text,
       gurmukhi: "",
-      pace: "normal",
+      pace: state.talkPace,
       languageCode: data.ttsLanguage === "en-IN" ? "en-IN" : "pa-IN",
       signal: handsFree ? hf.abortController?.signal : undefined,
       useShared: handsFree,
@@ -994,7 +1072,7 @@ async function playTrack4Reply(data, { handsFree = false, token = 0 } = {}) {
 function scheduleHandsFreeListen(token, delayMs) {
   clearHandsFreeTimers();
   hf.nextTimer = setTimeout(() => {
-    if (!hf.active || token !== hf.token) return;
+    if (!hf.active || token !== hf.token || hf.paused) return;
     startHandsFreeListenCycle(token);
   }, delayMs);
 }
@@ -1057,7 +1135,7 @@ async function startHandsFree() {
 }
 
 function startHandsFreeListenCycle(token) {
-  if (!hf.active || token !== hf.token || !hf.stream) return;
+  if (!hf.active || token !== hf.token || !hf.stream || hf.paused) return;
   if (hf.stream.getAudioTracks().every((track) => track.readyState !== "live")) {
     stopHandsFree();
     els.talkStatus.textContent = "Microphone disconnected. Tap Start hands-free to resume.";
@@ -1301,6 +1379,33 @@ els.talkDemoForm.addEventListener("submit", (event) => {
   }
 });
 
+const TALK_PACE_KEY = "sartajTalkPace";
+
+function clampTalkPace(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(1.4, Math.max(0.6, Math.round(n * 20) / 20));
+}
+
+function initTalkSpeed() {
+  const slider = document.getElementById("talkSpeed");
+  const readout = document.getElementById("talkSpeedValue");
+  if (!slider) return;
+  let saved = null;
+  try { saved = localStorage.getItem(TALK_PACE_KEY); } catch { /* ignore */ }
+  state.talkPace = saved === null ? 1 : clampTalkPace(saved);
+  const render = () => {
+    slider.value = String(state.talkPace);
+    if (readout) readout.textContent = `${state.talkPace.toFixed(2)}x`;
+  };
+  render();
+  slider.addEventListener("input", () => {
+    state.talkPace = clampTalkPace(slider.value);
+    if (readout) readout.textContent = `${state.talkPace.toFixed(2)}x`;
+    try { localStorage.setItem(TALK_PACE_KEY, String(state.talkPace)); } catch { /* ignore */ }
+  });
+}
+
 async function boot() {
   const [status, lessons] = await Promise.all([
     fetch("/api/status").then((response) => response.json()),
@@ -1311,6 +1416,7 @@ async function boot() {
   state.opener = lessons.opener;
   const progress = loadProgress();
   state.gurmukhi = Boolean(progress.gurmukhi);
+  initTalkSpeed();
   setBanner();
   applyGurmukhi();
   renderHome();

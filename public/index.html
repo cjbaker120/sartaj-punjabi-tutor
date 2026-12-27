@@ -143,6 +143,11 @@
               <span class="control-label">No tapping needed</span>
             </div>
           </div>
+          <div class="speed-control">
+            <label for="talkSpeed">Speed</label>
+            <input id="talkSpeed" type="range" min="0.6" max="1.4" step="0.05" value="1" aria-label="Sartaj speaking speed" />
+            <output id="talkSpeedValue" for="talkSpeed">1.00x</output>
+          </div>
           <div class="hf-pill hidden" id="handsFreePill" data-state="idle" role="status" aria-live="polite">
             <span class="hf-bars" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span>
