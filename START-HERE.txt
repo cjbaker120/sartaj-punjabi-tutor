@@ -1,0 +1,39 @@
+Sartaj — Interactive Punjabi Tutor
+How to run it on your own computer
+
+You do not need Render or any other website host. Sartaj runs on this computer.
+
+Before you start
+Install Node.js if it is not already on the computer:
+https://nodejs.org
+Choose the LTS version, then finish the installer.
+
+Mac
+1. Unzip the folder and open it.
+2. Double-click Start-Sartaj-Mac.command.
+   If Mac says the file cannot be opened, right-click it, choose Open, then Open again.
+3. Wait for the browser to open http://localhost:3000
+   Keep the black window open while you practice. Close that window when you are done.
+
+Windows
+1. Unzip the folder and open it.
+2. Double-click Start-Sartaj-Windows.bat.
+3. Wait for the browser to open http://localhost:3000
+   Keep the black window open while you practice. Close that window when you are done.
+
+The first start may take a minute while Sartaj installs itself. Later starts are faster.
+
+Demo mode and live voice
+Sartaj works right away in demo mode, with no key. You can open every track, hear the model lines when the browser has a speech voice, and check a typed sentence.
+
+For live Sarvam listening, voice, and coaching:
+1. Copy the file .env.example and rename the copy to .env
+2. Open .env in a text editor.
+3. Replace paste_your_key_here with your Sarvam API key, so the line looks like:
+   SARVAM_API_KEY=your_real_key
+4. Save the file and start Sartaj again.
+
+Keep .env private. Do not email it or put it in a shared folder.
+
+If the page does not open
+Make sure the black window is still open, then visit http://localhost:3000 yourself.
