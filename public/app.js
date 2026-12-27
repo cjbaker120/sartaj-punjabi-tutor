@@ -236,6 +236,85 @@ function replyColumnsFor(data) {
   return { punjabi, punjabiScript, english, englishReply, tip };
 }
 
+function cleanBreakdown(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => ({
+      punjabi: String(item?.punjabi || "").trim(),
+      gurmukhi: String(item?.gurmukhi || "").trim(),
+      english: String(item?.english || "").trim(),
+    }))
+    .filter((item) => item.punjabi || item.gurmukhi);
+}
+
+// Word-by-word chip grid inside a Sartaj Track 4 reply.
+function renderWordBreakdown(bubble, list) {
+  const items = cleanBreakdown(list);
+  if (!items.length) return;
+  const box = document.createElement("div");
+  box.className = "word-breakdown";
+  const head = document.createElement("p");
+  head.className = "word-breakdown-head";
+  head.textContent = "Word-by-word";
+  const grid = document.createElement("div");
+  grid.className = "word-breakdown-grid";
+  for (const item of items) {
+    const chip = document.createElement("div");
+    chip.className = "word-chip";
+    const roman = document.createElement("span");
+    roman.className = "word-chip-roman";
+    roman.textContent = item.punjabi || item.gurmukhi;
+    chip.appendChild(roman);
+    if (item.gurmukhi && item.punjabi) {
+      const script = document.createElement("span");
+      script.className = "word-chip-gurmukhi";
+      script.textContent = item.gurmukhi;
+      chip.appendChild(script);
+    }
+    if (item.english) {
+      const meaning = document.createElement("span");
+      meaning.className = "word-chip-english";
+      meaning.textContent = item.english;
+      chip.appendChild(meaning);
+    }
+    grid.appendChild(chip);
+  }
+  box.append(head, grid);
+  bubble.appendChild(box);
+}
+
+// Replay + Break down pills under every Sartaj Track 4 reply that has a Punjabi phrase.
+function addReplyActions(bubble, reply, cols) {
+  const roman = String(cols.punjabi || "").trim();
+  const script = String(cols.punjabiScript || "").trim();
+  const actions = document.createElement("div");
+  actions.className = "reply-actions";
+
+  const replay = document.createElement("button");
+  replay.type = "button";
+  replay.className = "reply-pill";
+  replay.textContent = "Replay";
+  replay.setAttribute("aria-label", "Replay what Sartaj said");
+  replay.addEventListener("click", () => {
+    playTrack4Reply(reply);
+  });
+  actions.appendChild(replay);
+
+  if (roman || script) {
+    const breakdown = document.createElement("button");
+    breakdown.type = "button";
+    breakdown.className = "reply-pill breakdown-pill";
+    breakdown.textContent = "Break down";
+    breakdown.setAttribute("aria-label", "Break this sentence down word by word");
+    breakdown.addEventListener("click", () => {
+      const phrase = roman && script ? `${roman} (${script})` : roman || script;
+      submitTalk({ transcript: `Break down this sentence word by word: ${phrase}` });
+    });
+    actions.appendChild(breakdown);
+  }
+  bubble.appendChild(actions);
+}
+
 function addBubble({ who, roman, gurmukhi, coach, mine, reply }) {
   const bubble = document.createElement("article");
   bubble.className = `bubble${mine ? " me" : ""}`;
@@ -278,6 +357,8 @@ function addBubble({ who, roman, gurmukhi, coach, mine, reply }) {
       englishCol.querySelector(".english").classList.add("hidden");
     }
     if (cols.tip) bubble.querySelector(".coach").textContent = cols.tip;
+    renderWordBreakdown(bubble, reply.wordBreakdown);
+    addReplyActions(bubble, reply, cols);
     els.thread.appendChild(bubble);
     applyGurmukhi();
     // In the side-by-side reply, always show the Gurmukhi under the roman Punjabi,
@@ -548,7 +629,16 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0 }) {
       mine: false,
     });
     state.talkHistory.push({ role: "user", content: data.heardRoman || heard });
-    state.talkHistory.push({ role: "assistant", content: data.spokenText || data.replyRoman });
+    // Keep Sartaj's exact Punjabi phrase (left column) with the spoken line so a later
+    // "break that down" request knows which sentence he means.
+    state.talkHistory.push({
+      role: "assistant",
+      content: data.spokenText || data.replyRoman || "",
+      punjabiRoman: data.punjabiRoman || "",
+      punjabiGurmukhi: data.punjabiGurmukhi || "",
+      englishTranslation: data.englishTranslation || "",
+    });
+    if (state.talkHistory.length > 16) state.talkHistory = state.talkHistory.slice(-16);
     const progress = trackProgress("talk");
     progress.tracks.talk.turns = (progress.tracks.talk.turns || 0) + 1;
     saveProgress(progress);

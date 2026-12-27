@@ -614,3 +614,84 @@ h2 { font-size: 28px; }
   .handsfree-btn .handsfree-icon span,
   .hf-pill .hf-bars span { animation: none !important; }
 }
+
+/* Track 4: word-by-word breakdown chips and reply pills */
+.word-breakdown {
+  margin-top: 10px;
+  padding: 8px 10px 10px;
+  border-radius: 14px;
+  background: #fffaf3;
+  border: 1px dashed rgba(196, 81, 26, 0.35);
+}
+
+.word-breakdown-head {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--saffron-deep);
+}
+
+.word-breakdown-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.word-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 5px 9px;
+  border-radius: 10px;
+  background: #fbf4ea;
+  border: 1px solid rgba(196, 81, 26, 0.18);
+  line-height: 1.25;
+}
+
+.word-chip-roman {
+  font-weight: 800;
+  font-size: 16px;
+}
+
+.word-chip-gurmukhi {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.word-chip-english {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--leaf);
+}
+
+.reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.reply-pill {
+  appearance: none;
+  border: 1px solid rgba(60, 40, 20, 0.18);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.reply-pill.breakdown-pill {
+  border-color: rgba(196, 81, 26, 0.4);
+  color: var(--saffron-deep);
+}
+
+.reply-pill:active {
+  transform: scale(0.97);
+}
