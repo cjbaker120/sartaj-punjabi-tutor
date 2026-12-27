@@ -99,3 +99,48 @@ test("loadEnv fills missing variables and leaves existing ones alone", () => {
     fs.unlinkSync(file);
   }
 });
+
+const { romanizeInlineGurmukhi, isLessonRequest, normalizeLesson, resolvePace } = require("../lib/sarvam");
+
+test("romanizeInlineGurmukhi converts Gurmukhi inside hints and notes to Romanized spelling", () => {
+  const tip = "Make sure to say ਪਾਣੀ clearly instead of ਨਾਨੀ।";
+  const cleaned = romanizeInlineGurmukhi(tip);
+  assert.equal(/[\u0A00-\u0A7F]/.test(cleaned), false);
+  assert.match(cleaned.toLowerCase(), /paani|pani/);
+  assert.match(cleaned.toLowerCase(), /nani|naani/);
+});
+
+test("isLessonRequest detects chat-triggered lesson prompts and ignores normal chat", () => {
+  assert.equal(isLessonRequest("Make me a lesson on ordering food"), true);
+  assert.equal(isLessonRequest("Build a 4-phrase lesson for talking with Gagan about dinner"), true);
+  assert.equal(isLessonRequest("Give me 5 phrases for road trips"), true);
+  assert.equal(isLessonRequest("How do I say I am going to work?"), false);
+  assert.equal(isLessonRequest("Sat sri akal Sartaj"), false);
+});
+
+test("normalizeLesson enforces Romanized-only notes/summaries and populates roman fallback", () => {
+  const lesson = normalizeLesson({
+    title: "Dinner with Gagan",
+    level: "Intermediate",
+    summary: "Practice saying ਖਾਣਾ and ਪਾਣੀ naturally.",
+    items: [
+      {
+        punjabiGurmukhi: "ਮੈਂ ਕੰਮ ਤੇ ਜਾ ਰਿਹਾ ਹਾਂ",
+        english: "I am going to work.",
+        note: "Use ਰਿਹਾ ਹਾਂ for masculine singular.",
+      },
+    ],
+  });
+  assert.ok(lesson);
+  assert.equal(lesson.items.length, 1);
+  assert.equal(/[\u0A00-\u0A7F]/.test(lesson.summary), false);
+  assert.equal(/[\u0A00-\u0A7F]/.test(lesson.items[0].note), false);
+  assert.equal(/[\u0A00-\u0A7F]/.test(lesson.items[0].punjabiRoman), false);
+  assert.ok(lesson.items[0].punjabiRoman.length > 0);
+});
+
+test("resolvePace defaults to 1.0x", () => {
+  assert.equal(resolvePace(undefined), 1);
+  assert.equal(resolvePace(1), 1);
+  assert.equal(resolvePace(0.85), 0.85);
+});
