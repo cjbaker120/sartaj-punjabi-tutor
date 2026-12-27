@@ -540,17 +540,17 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0 }) {
       mine: false,
     });
     state.talkHistory.push({ role: "user", content: data.heardRoman || heard });
-    state.talkHistory.push({ role: "assistant", content: data.replyRoman });
+    state.talkHistory.push({ role: "assistant", content: data.spokenText || data.replyRoman });
     const progress = trackProgress("talk");
     progress.tracks.talk.turns = (progress.tracks.talk.turns || 0) + 1;
     saveProgress(progress);
     if (handsFree) {
       setHandsFreeState("speaking");
-      await playHandsFreeReply(data.replyRoman, data.replyGurmukhi, data.replyLanguage || "pa-IN", token);
+      await playTrack4Reply(data, { handsFree: true, token });
       return { outcome: stale() ? "cancelled" : "ok" };
     }
     els.talkStatus.textContent = "Tap to speak";
-    await speakPunjabi(data.replyRoman, data.replyGurmukhi, "normal", data.replyLanguage || "pa-IN");
+    await playTrack4Reply(data);
     return { outcome: "ok" };
   } catch (error) {
     if (stale()) return { outcome: "cancelled" };
@@ -659,9 +659,14 @@ async function playServerSpeech({ text, gurmukhi, pace, languageCode, signal, us
     return;
   }
   if (!data.audioBase64) return;
+  await playAudioBase64({ audioBase64: data.audioBase64, mimeType: data.mimeType || data.audioMime, useShared });
+}
+
+async function playAudioBase64({ audioBase64, mimeType, useShared = false }) {
+  if (!audioBase64) return;
   const audio = useShared ? getSharedPlayer() : new Audio();
   audio.muted = false;
-  audio.src = `data:${data.mimeType};base64,${data.audioBase64}`;
+  audio.src = `data:${mimeType || "audio/wav"};base64,${audioBase64}`;
   state.audio = audio;
   await new Promise((resolve) => {
     let settled = false;
@@ -724,10 +729,10 @@ async function playCoaching(data) {
 const HF_POLL_MS = 60;
 const HF_CALIBRATE_MS = 350;
 const HF_SPEECH_CONFIRM_MS = 180;
-const HF_SILENCE_MS = 1400;
+const HF_SILENCE_MS = 1000;
 const HF_IDLE_RESET_MS = 15000;
 const HF_MAX_TURN_MS = 25000;
-const HF_ECHO_SETTLE_MS = 350;
+const HF_ECHO_SETTLE_MS = 180;
 
 const hf = {
   active: false,
@@ -851,20 +856,39 @@ function stopHandsFree() {
   }
 }
 
-async function playHandsFreeReply(roman, gurmukhi, languageCode, token) {
-  if (!hf.active || token !== hf.token) return;
+// Track 4 reply playback: use the audio bundled in /api/converse when present,
+// otherwise fall back to /api/tts with the mixed English + Gurmukhi TTS text.
+async function playTrack4Reply(data, { handsFree = false, token = 0 } = {}) {
+  if (handsFree && (!hf.active || token !== hf.token)) return;
   stopAudio();
+  const bundled = String(data.audioBase64 || "").trim();
+  if (bundled) {
+    try {
+      await playAudioBase64({
+        audioBase64: bundled,
+        mimeType: data.audioMime || data.mimeType || "audio/wav",
+        useShared: handsFree,
+      });
+      return;
+    } catch {
+      // Fall through to /api/tts.
+    }
+  }
+  if (handsFree && (!hf.active || token !== hf.token)) return;
+  const text = String(data.ttsText || data.spokenText || data.replyRoman || "").trim();
+  if (!text) return;
   try {
     await playServerSpeech({
-      text: roman,
-      gurmukhi,
+      text,
+      gurmukhi: "",
       pace: "normal",
-      languageCode: languageCode === "en-IN" ? "en-IN" : "pa-IN",
-      signal: hf.abortController?.signal,
-      useShared: true,
-      quietStatus: true,
+      languageCode: data.ttsLanguage === "en-IN" ? "en-IN" : "pa-IN",
+      signal: handsFree ? hf.abortController?.signal : undefined,
+      useShared: handsFree,
+      quietStatus: handsFree,
     });
-  } catch {
+  } catch (error) {
+    if (!handsFree) setPlayStatus(error.message);
     // Playback failures should never break the hands-free loop.
   }
 }
@@ -1040,7 +1064,7 @@ function startHandsFreeListenCycle(token) {
       return;
     }
 
-    // Speech is in progress: end turn after ~1.4s of silence or at the 25s safety cap.
+    // Speech is in progress: end turn after ~1.0s of silence or at the 25s safety cap.
     if (loud) {
       belowSince = 0;
     } else if (!belowSince) {
@@ -1077,7 +1101,7 @@ async function finishHandsFreeTurn(blob, token) {
     scheduleHandsFreeListen(token, 1400);
     return;
   }
-  // After Sartaj finishes speaking, wait ~350ms for room echo to settle, then listen again.
+  // After Sartaj finishes speaking, wait ~180ms for room echo to settle, then listen again.
   scheduleHandsFreeListen(token, HF_ECHO_SETTLE_MS);
 }
 
