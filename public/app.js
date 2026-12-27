@@ -190,16 +190,7 @@ function renderPractice() {
 function openTalk() {
   state.trackId = "talk";
   showView("talk");
-  if (!els.thread.childElementCount && state.opener) {
-    addBubble({
-      who: "Sartaj",
-      roman: state.opener.roman,
-      gurmukhi: state.opener.gurmukhi,
-      coach: state.opener.english,
-      mine: false,
-    });
-    speakPunjabi(state.opener.roman, state.opener.gurmukhi, "normal");
-  }
+  // No scripted opener: leave the thread as is so Clayton can tap the mic and start talking.
   applyGurmukhi();
 }
 
@@ -293,7 +284,7 @@ function stopRecording() {
   const ui = activeRecorderUi();
   ui.button.setAttribute("aria-pressed", "false");
   ui.button.setAttribute("aria-label", "Start recording");
-  ui.status.textContent = "Checking your sentence…";
+  ui.status.textContent = state.trackId === "talk" ? "Thinking…" : "Checking your sentence…";
   if (state.mediaRecorder.state !== "inactive") state.mediaRecorder.stop();
   if (state.stream) {
     state.stream.getTracks().forEach((track) => track.stop());
@@ -452,7 +443,7 @@ async function submitTalk({ blob, transcript }) {
     progress.tracks.talk.turns = (progress.tracks.talk.turns || 0) + 1;
     saveProgress(progress);
     els.talkStatus.textContent = "Tap to speak";
-    await speakPunjabi(data.replyRoman, data.replyGurmukhi, "normal");
+    await speakPunjabi(data.replyRoman, data.replyGurmukhi, "normal", data.replyLanguage || "pa-IN");
   } catch (error) {
     els.talkStatus.textContent = error.message;
   } finally {
@@ -519,11 +510,11 @@ function setPlayStatus(message) {
   activeRecorderUi().status.textContent = message;
 }
 
-async function speakPunjabi(roman, gurmukhi, pace) {
+async function speakPunjabi(roman, gurmukhi, pace, languageCode) {
   stopAudio();
   setPlayStatus(pace === "slow" ? "Playing slowly…" : "Playing model…");
   try {
-    await playServerSpeech({ text: roman, gurmukhi, pace, languageCode: "pa-IN" });
+    await playServerSpeech({ text: roman, gurmukhi, pace, languageCode: languageCode === "en-IN" ? "en-IN" : "pa-IN" });
     const status = activeRecorderUi().status.textContent;
     if (status.startsWith("Playing")) setPlayStatus("Tap to speak");
   } catch (error) {
