@@ -131,10 +131,16 @@ app.post("/api/evaluate", upload.single("audio"), async (req, res) => {
 app.post("/api/converse", upload.single("audio"), async (req, res) => {
   let prepared = null;
   try {
+    // The browser sends history as a JSON string inside FormData; JSON requests may
+    // send it as an array. Accept both.
     let history = [];
-    if (req.body?.history) {
+    const rawHistory = req.body?.history;
+    if (Array.isArray(rawHistory)) {
+      history = rawHistory;
+    } else if (typeof rawHistory === "string" && rawHistory.trim()) {
       try {
-        history = JSON.parse(req.body.history);
+        const parsedHistory = JSON.parse(rawHistory);
+        if (Array.isArray(parsedHistory)) history = parsedHistory;
       } catch {
         history = [];
       }
