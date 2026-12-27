@@ -50,17 +50,29 @@ async function speechFromUpload(file) {
   return prepared;
 }
 
-app.get("/api/status", (_req, res) => {
-  res.json({
+function statusPayload() {
+  const brain = sarvam.brainStatus();
+  return {
     live: sarvam.isLive(),
     demo: !sarvam.isLive(),
+    brain: brain.brain,
+    xaiModel: brain.xaiModel,
     models: {
       stt: sarvam.STT_MODEL,
       tts: sarvam.TTS_MODEL,
       speaker: sarvam.TTS_SPEAKER,
-      chat: sarvam.CHAT_MODEL,
+      chat: brain.chat,
     },
-  });
+  };
+}
+
+app.get("/api/status", (_req, res) => {
+  res.json(statusPayload());
+});
+
+// Lightweight check for which conversation brain is configured. Never includes keys.
+app.get("/api/health", (_req, res) => {
+  res.json(statusPayload());
 });
 
 app.get("/api/lessons", (_req, res) => {
@@ -159,7 +171,17 @@ app.post("/api/converse", upload.single("audio"), async (req, res) => {
       heardRoman = "";
     }
 
-    const reply = await sarvam.converse({ heardRoman, heardGurmukhi, history });
+    // Optional explicit practice sentence from the browser, if it is tracking one.
+    let targetPhrase = req.body?.targetPhrase;
+    if (typeof targetPhrase === "string" && targetPhrase.trim().startsWith("{")) {
+      try {
+        targetPhrase = JSON.parse(targetPhrase);
+      } catch {
+        // Keep the raw string; converse normalizes it.
+      }
+    }
+
+    const reply = await sarvam.converse({ heardRoman, heardGurmukhi, history, targetPhrase });
     const pace = sarvam.resolvePace(req.body?.pace);
     // Bundle the spoken reply audio so Track 4 does not need a second /api/tts round trip.
     // If TTS fails, still return the text reply.
