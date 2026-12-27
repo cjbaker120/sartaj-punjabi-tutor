@@ -214,10 +214,14 @@ function replyColumnsFor(data) {
     if (!english) english = englishReply ? roman || coach : coach;
   } else if (englishReply) {
     if (!english) english = roman || coach;
-  } else {
-    if (!punjabi) punjabi = roman;
-    if (!punjabiScript && GURMUKHI_CHARS.test(gurmukhi)) punjabiScript = gurmukhi;
-    if (!english) english = coach;
+  } else if (!english) {
+    english = coach;
+  }
+  // The left column shows ONLY the Punjabi phrase. Never fall back to replyRoman /
+  // spokenText / replyGurmukhi, which hold the English-framed line Sartaj speaks.
+  if (!punjabi && !punjabiScript && !hasServerColumns) {
+    // Older responses without column fields: use reply text only if it is Punjabi itself.
+    if (GURMUKHI_CHARS.test(roman) && !/[A-Za-z]/.test(roman)) punjabiScript = roman;
   }
   // If the roman slot holds Gurmukhi script, show it as script instead.
   if (punjabi && GURMUKHI_CHARS.test(punjabi) && !/[A-Za-z]/.test(punjabi)) {
@@ -276,6 +280,10 @@ function addBubble({ who, roman, gurmukhi, coach, mine, reply }) {
     if (cols.tip) bubble.querySelector(".coach").textContent = cols.tip;
     els.thread.appendChild(bubble);
     applyGurmukhi();
+    // In the side-by-side reply, always show the Gurmukhi under the roman Punjabi,
+    // even when the global Gurmukhi toggle is off.
+    const replyScript = punjabiCol.querySelector(".gurmukhi");
+    if (cols.punjabiScript) replyScript.classList.remove("hidden");
     bubble.scrollIntoView({ behavior: "smooth", block: "end" });
     return;
   }
