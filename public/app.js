@@ -669,6 +669,12 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0, brea
     if (heard) form.set("transcript", heard);
     if (blob) form.set("audio", blob, blob.type.includes("mp4") ? "speech.mp4" : "speech.webm");
     form.set("history", JSON.stringify(state.talkHistory));
+    // Tell /api/converse which sentence Sartaj is currently asking Clayton to repeat,
+    // so a misheard or mispronounced repeat is corrected instead of treated as a new topic.
+    const lastTutorTurn = [...state.talkHistory].reverse().find((turn) => turn.role === "assistant");
+    if (lastTutorTurn?.practiceTarget) {
+      form.set("targetPhrase", JSON.stringify(lastTutorTurn.practiceTarget));
+    }
     form.set("pace", String(state.talkPace));
     if (!handsFree && !breakdown) els.talkStatus.textContent = "Sartaj is thinking…";
     const response = await fetch("/api/converse", {
@@ -703,6 +709,7 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0, brea
       punjabiRoman: data.punjabiRoman || "",
       punjabiGurmukhi: data.punjabiGurmukhi || "",
       englishTranslation: data.englishTranslation || "",
+      practiceTarget: data.practiceTarget || null,
     });
     if (state.talkHistory.length > 16) state.talkHistory = state.talkHistory.slice(-16);
     const progress = trackProgress("talk");
