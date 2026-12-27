@@ -1,19 +1,14 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover"
-    />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#13173b" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>Sartaj — Interactive Punjabi Tutor</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Mukta+Mahee:wght@500;700&family=Noto+Sans+Gurmukhi:wght@500;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Mukta+Mahee:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/styles.css" />
@@ -21,141 +16,132 @@
   <body>
     <div class="app">
       <header class="topbar">
-        <button class="icon-btn hidden" id="backBtn" type="button" aria-label="Back to tracks">
-          ←
-        </button>
         <div class="brand">
-          <span class="mark" aria-hidden="true">ਸ</span>
+          <div class="mark" aria-hidden="true">ਸ</div>
           <div>
-            <p class="eyebrow">Interactive Punjabi Tutor</p>
+            <p class="eyebrow">Punjabi Tutor</p>
             <h1>Sartaj</h1>
           </div>
         </div>
-        <button class="chip" id="gurmukhiToggle" type="button" aria-pressed="false">
-          Gurmukhi
-        </button>
+        <div class="topbar-actions">
+          <span class="status-pill" id="statusPill" aria-live="polite">Connecting…</span>
+          <button class="chip-btn" id="gurmukhiToggle" type="button" aria-pressed="true" title="Show or hide subtle Gurmukhi script under Romanized Punjabi">
+            Gurmukhi: On
+          </button>
+        </div>
       </header>
 
-      <p class="banner hidden" id="modeBanner" role="status"></p>
+      <div class="banner hidden" id="modeBanner" role="status"></div>
 
-      <main id="homeView">
-        <section class="hero">
-          <p class="kicker">Sat sri akaal, Clayton</p>
-          <h2>Speak it, then let Sartaj coach the line.</h2>
-          <p class="lede">
-            Practice the Punjabi you actually use with Gagan. Lines show in plain roman letters.
-            Turn on Gurmukhi whenever you want the script.
-          </p>
-        </section>
-        <section class="track-list" id="trackList" aria-label="Practice tracks"></section>
-      </main>
+      <!-- Mobile workspace tab switcher (shown <= 860px) -->
+      <nav class="mobile-tabs" id="mobileTabs" aria-label="Workspace sections">
+        <button class="mobile-tab active" id="tabChat" type="button" data-tab="chat" aria-selected="true">
+          Free Chat
+        </button>
+        <button class="mobile-tab" id="tabLessons" type="button" data-tab="lessons" aria-selected="false">
+          Lessons
+          <span class="tab-badge" id="mobileLessonsBadge">0</span>
+        </button>
+      </nav>
 
-      <main id="practiceView" class="hidden">
-        <div class="practice-head">
-          <p class="kicker" id="practiceTrackLabel"></p>
-          <p class="progress-label" id="practiceCount"></p>
-        </div>
-        <div class="meter" aria-hidden="true"><span id="practiceMeter"></span></div>
-
-        <article class="card prompt-card">
-          <p class="label">Say this in Punjabi</p>
-          <h2 id="englishPrompt"></h2>
-          <p class="focus" id="focusLine"></p>
-          <div class="model" id="modelBlock">
-            <p class="roman" id="modelRoman"></p>
-            <p class="gurmukhi hidden" id="modelGurmukhi"></p>
-          </div>
-          <button class="text-btn" id="hintBtn" type="button">Show hint</button>
-          <p class="hint hidden" id="hintText"></p>
-          <div class="play-row">
-            <button class="secondary" id="playNormalBtn" type="button">Play model</button>
-            <button class="secondary" id="playSlowBtn" type="button">Play slow</button>
-          </div>
-        </article>
-
-        <section class="recorder">
-          <p class="record-status" id="recordStatus">Tap to speak</p>
-          <button class="mic" id="micBtn" type="button" aria-pressed="false" aria-label="Start recording">
-            <span class="mic-core"></span>
-          </button>
-          <p class="timer" id="recordTimer">0:00</p>
-        </section>
-
-        <form class="demo-type hidden" id="demoForm">
-          <label for="demoTranscript">Demo mode: type what you said if the mic cannot be scored</label>
-          <div class="demo-row">
-            <input id="demoTranscript" name="transcript" autocomplete="off" placeholder="main roti khaanda haan" />
-            <button class="secondary" type="submit">Check</button>
-          </div>
-        </form>
-
-        <article class="card result hidden" id="resultCard">
-          <p class="verdict" id="verdictLabel"></p>
-          <p class="score" id="scoreLine"></p>
-          <p class="label">Sartaj heard</p>
-          <p class="roman" id="heardRoman"></p>
-          <p class="gurmukhi hidden" id="heardGurmukhi"></p>
-          <p class="label">What was right</p>
-          <p id="whatWasRight"></p>
-          <p class="label">Corrections</p>
-          <ul id="corrections"></ul>
-          <div class="play-row">
-            <button class="secondary" id="replayCoachBtn" type="button">Hear coaching</button>
-            <button class="secondary" id="replayModelBtn" type="button">Hear model</button>
-          </div>
-          <div class="action-row">
-            <button class="secondary" id="tryAgainBtn" type="button">Try again</button>
-            <button class="primary" id="nextBtn" type="button">Next</button>
-          </div>
-        </article>
-      </main>
-
-      <main id="talkView" class="hidden">
-        <section class="hero compact">
-          <p class="kicker">Track 4</p>
-          <h2>Free conversation</h2>
-          <p class="lede">Tap the mic and speak in Punjabi, English, or a mix of both, or start hands-free and just talk back and forth. Sartaj replies naturally out loud.</p>
-        </section>
-        <div class="thread" id="thread" aria-live="polite"></div>
-        <form class="demo-type hidden" id="talkDemoForm">
-          <label for="talkTranscript">Demo mode: type your reply</label>
-          <div class="demo-row">
-            <input id="talkTranscript" autocomplete="off" placeholder="type a short reply" />
-            <button class="secondary" type="submit">Send</button>
-          </div>
-        </form>
-        <section class="recorder sticky-rec">
-          <p class="record-status" id="talkStatus">Tap to speak</p>
-          <div class="talk-controls">
-            <div class="talk-control">
-              <button class="mic" id="talkMicBtn" type="button" aria-pressed="false" aria-label="Start recording">
-                <span class="mic-core"></span>
-              </button>
-              <span class="control-label">Tap to speak</span>
+      <main class="workspace" id="workspace">
+        <!-- Left column: Free Chat with Sartaj -->
+        <section class="pane chat-pane active-mobile" id="chatPane" aria-label="Free Chat with Sartaj">
+          <div class="pane-head">
+            <div>
+              <h2>Free Chat</h2>
+              <p class="pane-sub">Talk in Punjabi or English — ask Sartaj to explain, correct, or build a lesson anytime.</p>
             </div>
-            <div class="talk-control">
-              <button class="handsfree-btn" id="handsFreeBtn" type="button" aria-pressed="false">
-                <span class="handsfree-icon" aria-hidden="true">
+            <button class="ghost-btn" id="clearChatBtn" type="button" title="Start a fresh conversation">New chat</button>
+          </div>
+
+          <section class="thread" id="talkThread" aria-live="polite"></section>
+
+          <div class="chat-dock">
+            <form class="chat-input-form" id="talkForm">
+              <input
+                id="talkTranscript"
+                type="text"
+                autocomplete="off"
+                placeholder="Type in Punjabi or English, or ask for a lesson…"
+                aria-label="Message Sartaj"
+              />
+              <button class="primary-btn send-btn" id="talkSendBtn" type="submit">Send</button>
+            </form>
+
+            <section class="recorder" aria-label="Voice controls">
+              <div class="recorder-top">
+                <p class="record-status" id="talkStatus">Tap mic to speak</p>
+                <div class="speed-control">
+                  <label for="talkSpeed">Speed</label>
+                  <input
+                    id="talkSpeed"
+                    type="range"
+                    min="0.6"
+                    max="1.4"
+                    step="0.05"
+                    value="1"
+                    aria-label="Sartaj speaking speed"
+                  />
+                  <output id="talkSpeedValue" for="talkSpeed">1.00x</output>
+                </div>
+              </div>
+
+              <div class="talk-controls">
+                <div class="talk-control">
+                  <button class="mic" id="talkMicBtn" type="button" aria-pressed="false" aria-label="Start recording">
+                    <span class="mic-core"></span>
+                  </button>
+                  <span class="control-label">Tap to speak</span>
+                </div>
+                <div class="talk-control">
+                  <button class="handsfree-btn" id="handsFreeBtn" type="button" aria-pressed="false">
+                    <span class="handsfree-icon" aria-hidden="true">
+                      <span></span><span></span><span></span><span></span><span></span>
+                    </span>
+                    <span id="handsFreeBtnLabel">Hands-free</span>
+                  </button>
+                  <span class="control-label">Auto-listen</span>
+                </div>
+                <p class="timer" id="talkTimer">0:00</p>
+              </div>
+
+              <div class="hf-pill hidden" id="handsFreePill" data-state="idle" role="status" aria-live="polite">
+                <span class="hf-bars" aria-hidden="true">
                   <span></span><span></span><span></span><span></span><span></span>
                 </span>
-                <span id="handsFreeBtnLabel">Start hands-free</span>
-              </button>
-              <span class="control-label">No tapping needed</span>
+                <span id="handsFreePillText">Listening — just speak</span>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <!-- Right column: On-the-fly Lessons Panel -->
+        <aside class="pane lessons-pane" id="lessonsPane" aria-label="Custom Lessons">
+          <div class="pane-head">
+            <div>
+              <div class="pane-title-row">
+                <h2>Lessons</h2>
+                <span class="count-pill" id="lessonsCount">0</span>
+              </div>
+              <p class="pane-sub">Ask Sartaj in chat to make a lesson, or generate one right here.</p>
             </div>
           </div>
-          <div class="speed-control">
-            <label for="talkSpeed">Speed</label>
-            <input id="talkSpeed" type="range" min="0.6" max="1.4" step="0.05" value="1" aria-label="Sartaj speaking speed" />
-            <output id="talkSpeedValue" for="talkSpeed">1.00x</output>
-          </div>
-          <div class="hf-pill hidden" id="handsFreePill" data-state="idle" role="status" aria-live="polite">
-            <span class="hf-bars" aria-hidden="true">
-              <span></span><span></span><span></span><span></span><span></span>
-            </span>
-            <span id="handsFreePillText">Listening — just speak</span>
-          </div>
-          <p class="timer" id="talkTimer">0:00</p>
-        </section>
+
+          <form class="lesson-builder" id="lessonForm">
+            <input
+              id="lessonTopicInput"
+              type="text"
+              autocomplete="off"
+              placeholder="Topic (e.g. talking with Gagan about dinner…)"
+              aria-label="New lesson topic"
+            />
+            <button class="primary-btn make-lesson-btn" id="makeLessonBtn" type="submit">Make lesson</button>
+          </form>
+          <p class="lesson-status hidden" id="lessonStatus" role="status" aria-live="polite"></p>
+
+          <div class="lessons-list" id="lessonsList"></div>
+        </aside>
       </main>
     </div>
     <script src="/app.js"></script>

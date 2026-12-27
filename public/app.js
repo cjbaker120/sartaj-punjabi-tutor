@@ -1,682 +1,910 @@
-const STORAGE_KEY = "sartaj-progress-v1";
+"use strict";
+
+const LESSONS_STORAGE_KEY = "sartaj-lessons-v1";
+const TALK_PACE_KEY = "sartajTalkPace";
+const GURMUKHI_KEY = "sartajShowGurmukhi";
+const GURMUKHI_CHARS = /[\u0A00-\u0A7F]/;
+const AUDIO_CACHE_LIMIT = 80;
+
+const SILENT_WAV_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+// Hands-free VAD tuning: snappy silence cutoff without clipping natural pauses.
+const HF_POLL_MS = 55;
+const HF_CALIBRATE_MS = 320;
+const HF_SPEECH_CONFIRM_MS = 160;
+const HF_SILENCE_MS = 600;
+const HF_IDLE_RESET_MS = 15000;
+const HF_MAX_TURN_MS = 25000;
+const HF_ECHO_SETTLE_MS = 80;
+
+const HF_LABELS = {
+  idle: "Hands-free ready",
+  calibrating: "Calibrating mic…",
+  listening: "Listening — just speak",
+  hearing: "Hearing you…",
+  thinking: "Sartaj is thinking…",
+  speaking: "Sartaj is speaking…",
+};
+
+const QUICK_TOPICS = [
+  "Talking with Gagan about dinner",
+  "Work day & propane delivery",
+  "Weekend plans & road trips",
+];
 
 const state = {
   live: false,
-  gurmukhi: false,
-  tracks: [],
-  opener: null,
-  trackId: null,
-  index: 0,
-  hintOn: false,
-  recording: false,
-  mediaRecorder: null,
-  chunks: [],
-  stream: null,
-  startedAt: 0,
-  timerId: null,
-  maxTimer: null,
-  lastResult: null,
-  talkHistory: [],
-  talkRequestInFlight: false,
-  talkPace: 1,
-  audio: null,
+  brain: "sarvam",
+  chatModel: "",
+  showGurmukhi: true,
+  talkPace: 1.0,
   busy: false,
+  talkHistory: [],
+  lessons: [],
+  activeTab: "chat",
+  recording: false,
+  recorder: null,
+  mediaStream: null,
+  chunks: [],
+  recordStartedAt: 0,
+  timerInterval: null,
+  sharedPlayer: null,
+  activeAudio: null,
+  ttsAbort: null,
+  lessonPlayToken: 0,
+  playingLessonId: null,
+  audioCache: new Map(),
+};
+
+const hf = {
+  active: false,
+  token: 0,
+  phase: "idle",
+  stream: null,
+  audioCtx: null,
+  analyser: null,
+  dataArray: null,
+  recorder: null,
+  chunks: [],
+  pollTimer: null,
+  resumeTimer: null,
+  abortController: null,
+  noiseFloor: 0.015,
 };
 
 const els = {
-  backBtn: document.getElementById("backBtn"),
-  gurmukhiToggle: document.getElementById("gurmukhiToggle"),
+  statusPill: document.getElementById("statusPill"),
   modeBanner: document.getElementById("modeBanner"),
-  homeView: document.getElementById("homeView"),
-  practiceView: document.getElementById("practiceView"),
-  talkView: document.getElementById("talkView"),
-  trackList: document.getElementById("trackList"),
-  practiceTrackLabel: document.getElementById("practiceTrackLabel"),
-  practiceCount: document.getElementById("practiceCount"),
-  practiceMeter: document.getElementById("practiceMeter"),
-  englishPrompt: document.getElementById("englishPrompt"),
-  focusLine: document.getElementById("focusLine"),
-  modelRoman: document.getElementById("modelRoman"),
-  modelGurmukhi: document.getElementById("modelGurmukhi"),
-  hintBtn: document.getElementById("hintBtn"),
-  hintText: document.getElementById("hintText"),
-  playNormalBtn: document.getElementById("playNormalBtn"),
-  playSlowBtn: document.getElementById("playSlowBtn"),
-  recordStatus: document.getElementById("recordStatus"),
-  micBtn: document.getElementById("micBtn"),
-  recordTimer: document.getElementById("recordTimer"),
-  demoForm: document.getElementById("demoForm"),
-  demoTranscript: document.getElementById("demoTranscript"),
-  resultCard: document.getElementById("resultCard"),
-  verdictLabel: document.getElementById("verdictLabel"),
-  scoreLine: document.getElementById("scoreLine"),
-  heardRoman: document.getElementById("heardRoman"),
-  heardGurmukhi: document.getElementById("heardGurmukhi"),
-  whatWasRight: document.getElementById("whatWasRight"),
-  corrections: document.getElementById("corrections"),
-  replayCoachBtn: document.getElementById("replayCoachBtn"),
-  replayModelBtn: document.getElementById("replayModelBtn"),
-  tryAgainBtn: document.getElementById("tryAgainBtn"),
-  nextBtn: document.getElementById("nextBtn"),
-  thread: document.getElementById("thread"),
+  gurmukhiToggle: document.getElementById("gurmukhiToggle"),
+  tabChat: document.getElementById("tabChat"),
+  tabLessons: document.getElementById("tabLessons"),
+  mobileLessonsBadge: document.getElementById("mobileLessonsBadge"),
+  chatPane: document.getElementById("chatPane"),
+  lessonsPane: document.getElementById("lessonsPane"),
+  clearChatBtn: document.getElementById("clearChatBtn"),
+  thread: document.getElementById("talkThread"),
+  talkForm: document.getElementById("talkForm"),
+  talkTranscript: document.getElementById("talkTranscript"),
+  talkSendBtn: document.getElementById("talkSendBtn"),
   talkStatus: document.getElementById("talkStatus"),
   talkMicBtn: document.getElementById("talkMicBtn"),
-  talkTimer: document.getElementById("talkTimer"),
-  talkDemoForm: document.getElementById("talkDemoForm"),
-  talkTranscript: document.getElementById("talkTranscript"),
   handsFreeBtn: document.getElementById("handsFreeBtn"),
   handsFreeBtnLabel: document.getElementById("handsFreeBtnLabel"),
   handsFreePill: document.getElementById("handsFreePill"),
   handsFreePillText: document.getElementById("handsFreePillText"),
+  talkSpeed: document.getElementById("talkSpeed"),
+  talkSpeedValue: document.getElementById("talkSpeedValue"),
+  talkTimer: document.getElementById("talkTimer"),
+  lessonsCount: document.getElementById("lessonsCount"),
+  lessonForm: document.getElementById("lessonForm"),
+  lessonTopicInput: document.getElementById("lessonTopicInput"),
+  makeLessonBtn: document.getElementById("makeLessonBtn"),
+  lessonStatus: document.getElementById("lessonStatus"),
+  lessonsList: document.getElementById("lessonsList"),
 };
 
-function loadProgress() {
+// ---------------- Persistence helpers ----------------
+
+function clampTalkPace(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 1.0;
+  return Math.min(1.4, Math.max(0.6, Math.round(num * 20) / 20));
+}
+
+function loadLessons() {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || { tracks: {}, gurmukhi: false };
+    const raw = localStorage.getItem(LESSONS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((l) => l && Array.isArray(l.items) && l.items.length) : [];
   } catch {
-    return { tracks: {}, gurmukhi: false };
+    return [];
   }
 }
 
-function saveProgress(progress) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
-}
-
-function trackProgress(trackId) {
-  const progress = loadProgress();
-  if (!progress.tracks[trackId]) {
-    progress.tracks[trackId] = { completed: [], index: 0, turns: 0 };
+function saveLessons() {
+  try {
+    localStorage.setItem(LESSONS_STORAGE_KEY, JSON.stringify(state.lessons.slice(0, 25)));
+  } catch {
+    // ignore storage quota errors
   }
-  return progress;
 }
 
-function currentTrack() {
-  return state.tracks.find((track) => track.id === state.trackId);
+function applyGurmukhiPreference() {
+  document.body.classList.toggle("hide-gurmukhi", !state.showGurmukhi);
+  els.gurmukhiToggle.textContent = state.showGurmukhi ? "Gurmukhi: On" : "Gurmukhi: Off";
+  els.gurmukhiToggle.setAttribute("aria-pressed", String(state.showGurmukhi));
 }
 
-function currentItem() {
-  const track = currentTrack();
-  return track ? track.items[state.index] : null;
+function switchMobileTab(tab) {
+  state.activeTab = tab === "lessons" ? "lessons" : "chat";
+  const isChat = state.activeTab === "chat";
+  els.chatPane.classList.toggle("active-mobile", isChat);
+  els.lessonsPane.classList.toggle("active-mobile", !isChat);
+  els.tabChat.classList.toggle("active", isChat);
+  els.tabLessons.classList.toggle("active", !isChat);
+  els.tabChat.setAttribute("aria-selected", String(isChat));
+  els.tabLessons.setAttribute("aria-selected", String(!isChat));
 }
 
-function showView(name) {
-  els.homeView.classList.toggle("hidden", name !== "home");
-  els.practiceView.classList.toggle("hidden", name !== "practice");
-  els.talkView.classList.toggle("hidden", name !== "talk");
-  els.backBtn.classList.toggle("hidden", name === "home");
+// ---------------- Audio & Caching ----------------
+
+function getSharedPlayer() {
+  if (!state.sharedPlayer) {
+    state.sharedPlayer = new Audio();
+    state.sharedPlayer.preload = "auto";
+  }
+  return state.sharedPlayer;
 }
 
-function applyGurmukhi() {
-  els.gurmukhiToggle.setAttribute("aria-pressed", String(state.gurmukhi));
-  document.querySelectorAll(".gurmukhi").forEach((node) => {
-    const hasText = Boolean(node.textContent.trim());
-    node.classList.toggle("hidden", !state.gurmukhi || !hasText);
+function unlockAudioPlayback() {
+  try {
+    const player = getSharedPlayer();
+    if (!player.src) {
+      player.src = SILENT_WAV_URI;
+      const p = player.play();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function stopLessonPlayback() {
+  state.lessonPlayToken += 1;
+  state.playingLessonId = null;
+  document.querySelectorAll(".lesson-play-btn.playing").forEach((btn) => {
+    btn.classList.remove("playing");
+    btn.textContent = "Speak full lesson";
+  });
+  document.querySelectorAll(".lesson-item.speaking-now").forEach((item) => {
+    item.classList.remove("speaking-now");
   });
 }
 
-function setBanner() {
-  if (state.live) {
-    els.modeBanner.classList.add("hidden");
-    els.demoForm.classList.add("hidden");
-    els.talkDemoForm.classList.add("hidden");
+function stopAudio({ keepLessonState = false } = {}) {
+  if (!keepLessonState) stopLessonPlayback();
+  if (state.ttsAbort) {
+    try { state.ttsAbort.abort(); } catch {}
+    state.ttsAbort = null;
+  }
+  if (state.activeAudio) {
+    try {
+      state.activeAudio.pause();
+      state.activeAudio.currentTime = 0;
+    } catch {}
+    state.activeAudio = null;
+  }
+  if (typeof window.speechSynthesis !== "undefined") {
+    try { window.speechSynthesis.cancel(); } catch {}
+  }
+}
+
+function audioCacheKey(text, pace, languageCode) {
+  return `${languageCode}|${Number(pace).toFixed(2)}|${text}`;
+}
+
+function rememberAudio(key, entry) {
+  state.audioCache.set(key, entry);
+  if (state.audioCache.size > AUDIO_CACHE_LIMIT) {
+    const oldest = state.audioCache.keys().next().value;
+    state.audioCache.delete(oldest);
+  }
+}
+
+async function fetchTtsClip({ text, gurmukhi = "", pace = state.talkPace, languageCode = "pa-IN", signal }) {
+  const spoken = String(languageCode === "pa-IN" && gurmukhi ? gurmukhi : text || "").trim();
+  if (!spoken) return null;
+  const key = audioCacheKey(spoken, pace, languageCode);
+  if (state.audioCache.has(key)) return state.audioCache.get(key);
+
+  const response = await fetch("/api/tts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      text: text || spoken,
+      gurmukhi,
+      pace,
+      languageCode,
+      codec: "mp3",
+    }),
+    signal,
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Could not synthesize speech.");
+  if (data.demo || !data.audioBase64) return { demo: true, text: spoken };
+  const entry = {
+    audioBase64: data.audioBase64,
+    mimeType: data.mimeType || "audio/mpeg",
+    pace: data.pace || pace,
+  };
+  rememberAudio(key, entry);
+  return entry;
+}
+
+function speakBrowser(text, pace = 1.0, lang = "pa-IN") {
+  return new Promise((resolve) => {
+    if (typeof window.speechSynthesis === "undefined") return resolve();
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = lang;
+      utter.rate = clampTalkPace(pace);
+      utter.onend = () => resolve();
+      utter.onerror = () => resolve();
+      window.speechSynthesis.speak(utter);
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function playAudioBase64({ audioBase64, mimeType = "audio/mpeg", useShared = false }) {
+  return new Promise((resolve) => {
+    const player = useShared ? getSharedPlayer() : new Audio();
+    state.activeAudio = player;
+    const cleanup = () => {
+      player.onended = null;
+      player.onerror = null;
+      if (state.activeAudio === player) state.activeAudio = null;
+      resolve();
+    };
+    player.onended = cleanup;
+    player.onerror = cleanup;
+    player.src = `data:${mimeType};base64,${audioBase64}`;
+    const playPromise = player.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(cleanup);
+    }
+  });
+}
+
+// Split a multi-sentence reply into at most 2 chunks so Chunk 1 starts playing
+// as soon as it returns while Chunk 2 synthesizes in parallel.
+function splitTtsChunks(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean || clean.length < 68) return clean ? [clean] : [];
+  const match = clean.match(/^(.{18,120}?[.!?।])\s+(.+)$/);
+  if (!match) return [clean];
+  return [match[1].trim(), match[2].trim()].filter(Boolean);
+}
+
+async function speakText({ text, gurmukhi = "", pace = state.talkPace, languageCode = "pa-IN", useShared = false, chunked = false }) {
+  const spoken = String(languageCode === "pa-IN" && gurmukhi ? gurmukhi : text || "").trim();
+  if (!spoken) return;
+  if (!state.live) {
+    await speakBrowser(text || spoken, pace, languageCode);
     return;
   }
-  els.modeBanner.textContent =
-    "Demo mode: Sartaj can still play and coach. Add SARVAM_API_KEY on the server for live Punjabi listening and voice.";
-  els.modeBanner.classList.remove("hidden");
-  els.demoForm.classList.remove("hidden");
-  els.talkDemoForm.classList.remove("hidden");
-}
 
-function renderHome() {
-  const progress = loadProgress();
-  els.trackList.innerHTML = "";
-  for (const track of state.tracks) {
-    const saved = progress.tracks[track.id] || { completed: [] };
-    const done = saved.completed.length;
-    const button = document.createElement("button");
-    button.className = "track";
-    button.type = "button";
-    button.innerHTML = `
-      <p class="kicker">Track ${track.number}</p>
-      <h3>${track.title}</h3>
-      <p>${track.blurb}</p>
-      <div class="track-meta"><span>${done} / ${track.itemCount} practiced</span><span>Open</span></div>
-    `;
-    button.addEventListener("click", () => openTrack(track.id));
-    els.trackList.appendChild(button);
+  const controller = new AbortController();
+  state.ttsAbort = controller;
+  try {
+    const chunks = chunked ? splitTtsChunks(spoken) : [spoken];
+    if (chunks.length <= 1) {
+      const clip = await fetchTtsClip({ text: spoken, gurmukhi, pace, languageCode, signal: controller.signal });
+      if (controller.signal.aborted || !clip) return;
+      if (clip.demo) {
+        await speakBrowser(clip.text, pace, languageCode);
+      } else {
+        await playAudioBase64({ audioBase64: clip.audioBase64, mimeType: clip.mimeType, useShared });
+      }
+      return;
+    }
+
+    // Fire both chunks in parallel so total wait is just the first short sentence!
+    const promises = chunks.map((chunk) =>
+      fetchTtsClip({ text: chunk, pace, languageCode, signal: controller.signal }).catch(() => null)
+    );
+    for (const p of promises) {
+      const clip = await p;
+      if (controller.signal.aborted) return;
+      if (!clip) continue;
+      if (clip.demo) {
+        await speakBrowser(clip.text, pace, languageCode);
+      } else {
+        await playAudioBase64({ audioBase64: clip.audioBase64, mimeType: clip.mimeType, useShared });
+      }
+    }
+  } catch (err) {
+    if (err?.name !== "AbortError") {
+      console.warn("TTS playback error:", err);
+    }
+  } finally {
+    if (state.ttsAbort === controller) state.ttsAbort = null;
   }
-
-  const talk = document.createElement("button");
-  talk.className = "track";
-  talk.type = "button";
-  const turns = progress.tracks.talk?.turns || 0;
-  talk.innerHTML = `
-    <p class="kicker">Track 4</p>
-    <h3>Free Conversation</h3>
-    <p>Open back-and-forth speaking with Sartaj, in Punjabi with a short English note.</p>
-    <div class="track-meta"><span>${turns} turns</span><span>Open</span></div>
-  `;
-  talk.addEventListener("click", openTalk);
-  els.trackList.appendChild(talk);
 }
 
-function openTrack(trackId) {
-  const progress = trackProgress(trackId);
-  const track = state.tracks.find((entry) => entry.id === trackId);
-  state.trackId = trackId;
-  state.index = Math.min(progress.tracks[trackId].index || 0, track.items.length - 1);
-  state.hintOn = false;
-  state.lastResult = null;
-  showView("practice");
-  renderPractice();
+async function playReplyAudio(data, { useShared = false } = {}) {
+  const spoken = String(data.ttsText || data.spokenText || data.replyRoman || "").trim();
+  if (!spoken) return;
+  const lang = data.ttsLanguage === "en-IN" ? "en-IN" : "pa-IN";
+  if (data.audioBase64) {
+    const key = audioCacheKey(spoken, data.audioPace || state.talkPace, lang);
+    rememberAudio(key, {
+      audioBase64: data.audioBase64,
+      mimeType: data.audioMime || data.mimeType || "audio/mpeg",
+      pace: data.audioPace || state.talkPace,
+    });
+    await playAudioBase64({
+      audioBase64: data.audioBase64,
+      mimeType: data.audioMime || data.mimeType || "audio/mpeg",
+      useShared,
+    });
+    return;
+  }
+  await speakText({ text: spoken, pace: state.talkPace, languageCode: lang, useShared, chunked: true });
 }
 
-function renderPractice() {
-  const track = currentTrack();
-  const item = currentItem();
-  if (!track || !item) return;
-  els.practiceTrackLabel.textContent = `Track ${track.number} · ${track.title}`;
-  els.practiceCount.textContent = `${state.index + 1} / ${track.items.length}`;
-  els.practiceMeter.style.width = `${((state.index + 1) / track.items.length) * 100}%`;
-  els.englishPrompt.textContent = item.english;
-  els.focusLine.textContent = item.focus;
-  els.modelRoman.textContent = item.roman;
-  els.modelGurmukhi.textContent = item.gurmukhi;
-  els.hintText.textContent = item.hint;
-  els.hintText.classList.toggle("hidden", !state.hintOn);
-  els.hintBtn.textContent = state.hintOn ? "Hide hint" : "Show hint";
-  els.resultCard.classList.add("hidden");
-  els.recordStatus.textContent = "Tap to speak";
-  els.recordTimer.textContent = "0:00";
-  els.demoTranscript.value = "";
-  applyGurmukhi();
-}
+// ---------------- Chat rendering ----------------
 
-function openTalk() {
-  state.trackId = "talk";
-  showView("talk");
-  // No scripted opener: leave the thread as is so Clayton can tap the mic and start talking.
-  applyGurmukhi();
-}
-
-const GURMUKHI_CHARS = /[\u0A00-\u0A7F]/;
-
-// Work out the Punjabi (left) and English (right) columns for a Sartaj reply.
 function replyColumnsFor(data) {
-  const roman = String(data.replyRoman || "").trim();
-  const gurmukhi = String(data.replyGurmukhi || "").trim();
-  const coach = String(data.coachingEnglish || "").trim();
-  const hasServerColumns = typeof data.replyIsEnglish === "boolean";
-  const englishReply = hasServerColumns ? data.replyIsEnglish : data.replyLanguage === "en-IN";
   let punjabi = String(data.punjabiRoman || "").trim();
   let punjabiScript = String(data.punjabiGurmukhi || "").trim();
-  let english = String(data.englishTranslation || "").trim();
-  if (hasServerColumns) {
-    if (!english) english = englishReply ? roman || coach : coach;
-  } else if (englishReply) {
-    if (!english) english = roman || coach;
-  } else if (!english) {
-    english = coach;
-  }
-  // The left column shows ONLY the Punjabi phrase. Never fall back to replyRoman /
-  // spokenText / replyGurmukhi, which hold the English-framed line Sartaj speaks.
-  if (!punjabi && !punjabiScript && !hasServerColumns) {
-    // Older responses without column fields: use reply text only if it is Punjabi itself.
-    if (GURMUKHI_CHARS.test(roman) && !/[A-Za-z]/.test(roman)) punjabiScript = roman;
-  }
-  // If the roman slot holds Gurmukhi script, show it as script instead.
-  if (punjabi && GURMUKHI_CHARS.test(punjabi) && !/[A-Za-z]/.test(punjabi)) {
-    if (!punjabiScript) punjabiScript = punjabi;
+  const english = String(data.englishTranslation || data.coachingEnglish || "").trim();
+  // Defensive: never show Gurmukhi inside the hint/tip line.
+  const tip = String(data.coachingTip || "").trim();
+  if (punjabi && GURMUKHI_CHARS.test(punjabi) && !punjabiScript) {
+    punjabiScript = punjabi;
     punjabi = "";
   }
-  if (punjabiScript && !GURMUKHI_CHARS.test(punjabiScript)) punjabiScript = "";
-  let tip = String(data.coachingTip || "").trim();
-  if (!tip && coach && coach !== english && coach.startsWith(english)) {
-    tip = coach.slice(english.length).replace(/^[\s.:;,-]+/, "").trim();
-  }
-  return { punjabi, punjabiScript, english, englishReply, tip };
+  return {
+    punjabi,
+    punjabiScript,
+    english,
+    tip,
+    englishReply: Boolean(data.replyIsEnglish),
+  };
 }
 
-function cleanBreakdown(list) {
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((item) => ({
-      punjabi: String(item?.punjabi || "").trim(),
-      gurmukhi: String(item?.gurmukhi || "").trim(),
-      english: String(item?.english || "").trim(),
-    }))
-    .filter((item) => item.punjabi || item.gurmukhi);
-}
-
-// Word-by-word chip grid inside a Sartaj Track 4 reply.
 function renderWordBreakdown(bubble, list) {
-  const items = cleanBreakdown(list);
-  if (!items.length) return;
-  const box = document.createElement("div");
-  box.className = "word-breakdown";
-  const head = document.createElement("p");
-  head.className = "word-breakdown-head";
-  head.textContent = "Word-by-word";
+  if (!Array.isArray(list) || !list.length) return;
   const grid = document.createElement("div");
-  grid.className = "word-breakdown-grid";
-  for (const item of items) {
+  grid.className = "breakdown-grid";
+  for (const item of list) {
     const chip = document.createElement("div");
     chip.className = "word-chip";
-    const roman = document.createElement("span");
-    roman.className = "word-chip-roman";
-    roman.textContent = item.punjabi || item.gurmukhi;
-    chip.appendChild(roman);
-    if (item.gurmukhi && item.punjabi) {
-      const script = document.createElement("span");
-      script.className = "word-chip-gurmukhi";
-      script.textContent = item.gurmukhi;
-      chip.appendChild(script);
+    const r = document.createElement("span");
+    r.className = "wc-roman";
+    r.textContent = item.punjabi || "";
+    chip.appendChild(r);
+    if (item.gurmukhi) {
+      const g = document.createElement("span");
+      g.className = "wc-gurmukhi";
+      g.textContent = item.gurmukhi;
+      chip.appendChild(g);
     }
     if (item.english) {
-      const meaning = document.createElement("span");
-      meaning.className = "word-chip-english";
-      meaning.textContent = item.english;
-      chip.appendChild(meaning);
+      const e = document.createElement("span");
+      e.className = "wc-eng";
+      e.textContent = item.english;
+      chip.appendChild(e);
     }
     grid.appendChild(chip);
   }
-  box.append(head, grid);
-  bubble.appendChild(box);
+  bubble.appendChild(grid);
 }
 
-// Replay + Break down pills under every Sartaj Track 4 reply that has a Punjabi phrase.
-function addReplyActions(bubble, reply, cols) {
-  const roman = String(cols.punjabi || "").trim();
-  const script = String(cols.punjabiScript || "").trim();
-  const actions = document.createElement("div");
-  actions.className = "reply-actions";
-
-  const replay = document.createElement("button");
-  replay.type = "button";
-  replay.className = "reply-pill";
-  replay.textContent = "Replay";
-  replay.setAttribute("aria-label", "Replay what Sartaj said");
-  replay.addEventListener("click", () => {
-    replayTrack4Reply(reply);
-  });
-  actions.appendChild(replay);
-
-  if (roman || script) {
-    const breakdown = document.createElement("button");
-    breakdown.type = "button";
-    breakdown.className = "reply-pill breakdown-pill";
-    breakdown.textContent = "Break down";
-    breakdown.setAttribute("aria-label", "Break this sentence down word by word");
-    breakdown.addEventListener("click", () => {
-      const phrase = roman && script ? `${roman} (${script})` : roman || script;
-      requestBreakdown(breakdown, phrase);
-    });
-    actions.appendChild(breakdown);
-  }
-  bubble.appendChild(actions);
-}
-
-function addBubble({ who, roman, gurmukhi, coach, mine, reply }) {
+function addBubble({ who, roman, gurmukhi, mine = false, reply = null }) {
   const bubble = document.createElement("article");
   bubble.className = `bubble${mine ? " me" : ""}`;
+
   if (reply) {
     const cols = replyColumnsFor(reply);
     bubble.classList.add("split");
-    bubble.innerHTML = `
-      <p class="who"></p>
-      <div class="reply-split">
-        <div class="reply-col punjabi-col">
-          <p class="col-head">Punjabi</p>
-          <p class="roman"></p>
-          <p class="gurmukhi"></p>
-          <p class="col-note hidden"></p>
-        </div>
-        <div class="reply-col english-col">
-          <p class="col-head">English</p>
-          <p class="english"></p>
-          <p class="col-note hidden"></p>
-        </div>
-      </div>
-      ${cols.tip ? '<p class="coach"></p>' : ""}
-    `;
-    bubble.querySelector(".who").textContent = who;
-    const punjabiCol = bubble.querySelector(".punjabi-col");
-    const englishCol = bubble.querySelector(".english-col");
+
+    const top = document.createElement("div");
+    top.className = "bubble-top";
+    const whoEl = document.createElement("p");
+    whoEl.className = "who";
+    whoEl.textContent = who;
+    top.appendChild(whoEl);
+
+    if (reply.timings && typeof reply.timings.totalMs === "number" && reply.timings.totalMs > 0) {
+      const tag = document.createElement("span");
+      tag.className = "timing-tag";
+      const secs = (reply.timings.totalMs / 1000).toFixed(1);
+      const brainLabel = reply.brain === "xai" ? "Grok" : reply.brain === "demo" ? "Demo" : "Sarvam";
+      tag.textContent = `${secs}s · ${brainLabel}`;
+      top.appendChild(tag);
+    }
+    bubble.appendChild(top);
+
+    const split = document.createElement("div");
+    split.className = "reply-split";
+
+    const punjabiCol = document.createElement("div");
+    punjabiCol.className = "reply-col punjabi-col";
+    punjabiCol.innerHTML = '<p class="col-head">Punjabi</p><p class="roman"></p><p class="gurmukhi"></p><p class="col-note hidden"></p>';
     punjabiCol.querySelector(".roman").textContent = cols.punjabi;
     punjabiCol.querySelector(".gurmukhi").textContent = cols.punjabiScript;
     if (!cols.punjabi && !cols.punjabiScript) {
       const note = punjabiCol.querySelector(".col-note");
-      note.textContent = cols.englishReply ? "Sartaj answered in English this time." : "—";
+      note.textContent = cols.englishReply ? "English reply this turn." : "—";
       note.classList.remove("hidden");
       punjabiCol.querySelector(".roman").classList.add("hidden");
     }
+    if (!cols.punjabiScript) {
+      punjabiCol.querySelector(".gurmukhi").classList.add("hidden");
+    }
+
+    const englishCol = document.createElement("div");
+    englishCol.className = "reply-col english-col";
+    englishCol.innerHTML = '<p class="col-head">English</p><p class="english"></p><p class="col-note hidden"></p>';
     englishCol.querySelector(".english").textContent = cols.english;
     if (!cols.english) {
       const note = englishCol.querySelector(".col-note");
-      note.textContent = "No English translation this turn.";
+      note.textContent = "—";
       note.classList.remove("hidden");
       englishCol.querySelector(".english").classList.add("hidden");
     }
-    if (cols.tip) bubble.querySelector(".coach").textContent = cols.tip;
+
+    split.appendChild(punjabiCol);
+    split.appendChild(englishCol);
+    bubble.appendChild(split);
+
+    if (cols.tip) {
+      const coachEl = document.createElement("p");
+      coachEl.className = "coach";
+      coachEl.textContent = cols.tip;
+      bubble.appendChild(coachEl);
+    }
+
     renderWordBreakdown(bubble, reply.wordBreakdown);
-    addReplyActions(bubble, reply, cols);
-    els.thread.appendChild(bubble);
-    applyGurmukhi();
-    // In the side-by-side reply, always show the Gurmukhi under the roman Punjabi,
-    // even when the global Gurmukhi toggle is off.
-    const replyScript = punjabiCol.querySelector(".gurmukhi");
-    if (cols.punjabiScript) replyScript.classList.remove("hidden");
-    bubble.scrollIntoView({ behavior: "smooth", block: "end" });
-    return;
-  }
-  bubble.innerHTML = `
-    <p class="who">${who}</p>
-    <p class="roman"></p>
-    <p class="gurmukhi"></p>
-    ${coach ? '<p class="coach"></p>' : ""}
-  `;
-  bubble.querySelector(".roman").textContent = roman || "";
-  bubble.querySelector(".gurmukhi").textContent = gurmukhi || "";
-  if (coach) bubble.querySelector(".coach").textContent = coach;
-  els.thread.appendChild(bubble);
-  applyGurmukhi();
-  bubble.scrollIntoView({ behavior: "smooth", block: "end" });
-}
 
-function pickMimeType() {
-  const types = [
-    "audio/mp4",
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/ogg;codecs=opus",
-    "audio/ogg",
-  ];
-  if (!window.MediaRecorder) return "";
-  return types.find((type) => MediaRecorder.isTypeSupported(type)) || "";
-}
+    const actions = document.createElement("div");
+    actions.className = "reply-actions";
 
-function formatTime(ms) {
-  const total = Math.floor(ms / 1000);
-  const minutes = Math.floor(total / 60);
-  const seconds = String(total % 60).padStart(2, "0");
-  return `${minutes}:${seconds}`;
-}
-
-function activeRecorderUi() {
-  if (state.trackId === "talk") {
-    return { button: els.talkMicBtn, status: els.talkStatus, timer: els.talkTimer };
-  }
-  return { button: els.micBtn, status: els.recordStatus, timer: els.recordTimer };
-}
-
-async function startRecording() {
-  if (state.busy || state.recording) return;
-  if (hf.active) return;
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    activeRecorderUi().status.textContent = "This browser cannot record audio. Use the demo box if it is showing.";
-    return;
-  }
-  try {
-    state.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true },
+    const replayBtn = document.createElement("button");
+    replayBtn.type = "button";
+    replayBtn.className = "mini-btn";
+    replayBtn.textContent = "Replay";
+    replayBtn.addEventListener("click", async () => {
+      unlockAudioPlayback();
+      stopAudio();
+      replayBtn.disabled = true;
+      replayBtn.textContent = "Playing…";
+      try {
+        const spoken = String(reply.ttsText || reply.spokenText || cols.punjabiScript || cols.punjabi || "").trim();
+        await speakText({
+          text: spoken,
+          pace: state.talkPace,
+          languageCode: reply.ttsLanguage === "en-IN" ? "en-IN" : "pa-IN",
+          chunked: false,
+        });
+      } finally {
+        replayBtn.disabled = false;
+        replayBtn.textContent = "Replay";
+      }
     });
-  } catch {
-    activeRecorderUi().status.textContent = "Microphone permission is needed to practice speaking.";
-    return;
+    actions.appendChild(replayBtn);
+
+    if ((cols.punjabi || cols.punjabiScript) && !reply.breakdownTurn) {
+      const breakdownBtn = document.createElement("button");
+      breakdownBtn.type = "button";
+      breakdownBtn.className = "mini-btn";
+      breakdownBtn.textContent = "Break down";
+      breakdownBtn.addEventListener("click", () => {
+        const phrase = cols.punjabi || cols.punjabiScript;
+        submitTalk({ transcript: `Break down "${phrase}" word by word`, breakdown: true });
+      });
+      actions.appendChild(breakdownBtn);
+    }
+
+    if (reply.lesson && reply.lesson.id) {
+      const viewLessonBtn = document.createElement("button");
+      viewLessonBtn.type = "button";
+      viewLessonBtn.className = "mini-btn accent";
+      viewLessonBtn.textContent = "View lesson →";
+      viewLessonBtn.addEventListener("click", () => {
+        focusLessonCard(reply.lesson.id);
+      });
+      actions.appendChild(viewLessonBtn);
+    }
+
+    bubble.appendChild(actions);
+    els.thread.appendChild(bubble);
+    els.thread.scrollTop = els.thread.scrollHeight;
+    return bubble;
   }
 
-  const mimeType = pickMimeType();
-  state.chunks = [];
-  state.mediaRecorder = mimeType
-    ? new MediaRecorder(state.stream, { mimeType })
-    : new MediaRecorder(state.stream);
-  state.mediaRecorder.addEventListener("dataavailable", (event) => {
-    if (event.data && event.data.size) state.chunks.push(event.data);
+  bubble.innerHTML = '<p class="who"></p><p class="roman"></p><p class="gurmukhi"></p>';
+  bubble.querySelector(".who").textContent = who;
+  bubble.querySelector(".roman").textContent = roman || "";
+  const gEl = bubble.querySelector(".gurmukhi");
+  if (gurmukhi) gEl.textContent = gurmukhi;
+  else gEl.classList.add("hidden");
+  els.thread.appendChild(bubble);
+  els.thread.scrollTop = els.thread.scrollHeight;
+  return bubble;
+}
+
+function addWelcomeBubble() {
+  els.thread.innerHTML = "";
+  state.talkHistory = [];
+  const opener = {
+    spokenText: "Sat sri akaal Clayton! What do you want to talk about today? ਅੱਜ ਕੀ ਹਾਲ ਹੈ?",
+    ttsText: "Sat sri akaal Clayton! What do you want to talk about today? ਅੱਜ ਕੀ ਹਾਲ ਹੈ?",
+    ttsLanguage: "pa-IN",
+    punjabiRoman: "ajj ki haal hai?",
+    punjabiGurmukhi: "ਅੱਜ ਕੀ ਹਾਲ ਹੈ?",
+    englishTranslation: "Sat sri akaal Clayton! What do you want to talk about today? How are things today?",
+    coachingTip: "",
+    wordBreakdown: [],
+    breakdownTurn: false,
+  };
+  addBubble({ who: "Sartaj", reply: opener });
+}
+
+// ---------------- Lessons Panel ----------------
+
+function updateLessonCounts({ pulse = false } = {}) {
+  const count = String(state.lessons.length);
+  els.lessonsCount.textContent = count;
+  els.mobileLessonsBadge.textContent = count;
+  if (pulse) {
+    els.mobileLessonsBadge.classList.remove("pulse");
+    void els.mobileLessonsBadge.offsetWidth;
+    els.mobileLessonsBadge.classList.add("pulse");
+  }
+}
+
+function focusLessonCard(lessonId) {
+  switchMobileTab("lessons");
+  const card = els.lessonsList.querySelector(`[data-lesson-id="${CSS.escape(lessonId)}"]`);
+  if (!card) return;
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  card.classList.add("highlight");
+  setTimeout(() => card.classList.remove("highlight"), 2000);
+}
+
+function addLessonToPanel(lesson, { highlight = true } = {}) {
+  if (!lesson || !Array.isArray(lesson.items) || !lesson.items.length) return;
+  state.lessons = [lesson, ...state.lessons.filter((l) => l.id !== lesson.id)].slice(0, 25);
+  saveLessons();
+  renderLessons(highlight ? lesson.id : null);
+  updateLessonCounts({ pulse: true });
+}
+
+function deleteLesson(lessonId) {
+  if (state.playingLessonId === lessonId) stopAudio();
+  state.lessons = state.lessons.filter((l) => l.id !== lessonId);
+  saveLessons();
+  renderLessons();
+  updateLessonCounts();
+}
+
+function practiceLessonItem(item) {
+  unlockAudioPlayback();
+  stopAudio();
+  switchMobileTab("chat");
+
+  const roman = item.punjabiRoman || "";
+  const gurmukhi = item.punjabiGurmukhi || "";
+  const english = item.english || "";
+  const spoken = `Let's practice this one! Try saying: ${gurmukhi || roman}।`;
+
+  const promptReply = {
+    spokenText: spoken,
+    ttsText: spoken,
+    ttsLanguage: "pa-IN",
+    punjabiRoman: roman,
+    punjabiGurmukhi: gurmukhi,
+    englishTranslation: `Let's practice this one! "${english}" — tap the mic and repeat it back to me.`,
+    coachingTip: item.note || "",
+    wordBreakdown: [],
+    breakdownTurn: false,
+    practiceTarget: { roman, gurmukhi },
+  };
+
+  addBubble({ who: "Sartaj", reply: promptReply });
+  state.talkHistory.push({
+    role: "assistant",
+    content: spoken,
+    punjabiRoman: roman,
+    punjabiGurmukhi: gurmukhi,
+    englishTranslation: english,
+    practiceTarget: { roman, gurmukhi },
   });
-  state.mediaRecorder.addEventListener("stop", onRecordingStopped);
-  state.mediaRecorder.start();
-  state.recording = true;
-  state.startedAt = Date.now();
-  const ui = activeRecorderUi();
-  ui.button.setAttribute("aria-pressed", "true");
-  ui.button.setAttribute("aria-label", "Stop recording");
-  ui.status.textContent = "Listening… tap to stop";
-  state.timerId = setInterval(() => {
-    ui.timer.textContent = formatTime(Date.now() - state.startedAt);
-  }, 250);
-  state.maxTimer = setTimeout(() => {
-    if (state.recording) stopRecording();
-  }, 25000);
-}
+  if (state.talkHistory.length > 16) state.talkHistory = state.talkHistory.slice(-16);
 
-function stopRecording() {
-  if (!state.recording || !state.mediaRecorder) return;
-  state.recording = false;
-  clearInterval(state.timerId);
-  clearTimeout(state.maxTimer);
-  const ui = activeRecorderUi();
-  ui.button.setAttribute("aria-pressed", "false");
-  ui.button.setAttribute("aria-label", "Start recording");
-  ui.status.textContent = state.trackId === "talk" ? "Thinking…" : "Checking your sentence…";
-  if (state.mediaRecorder.state !== "inactive") state.mediaRecorder.stop();
-  if (state.stream) {
-    state.stream.getTracks().forEach((track) => track.stop());
-    state.stream = null;
-  }
-}
-
-async function onRecordingStopped() {
-  const mimeType = state.mediaRecorder?.mimeType || state.chunks[0]?.type || "audio/webm";
-  const blob = new Blob(state.chunks, { type: mimeType });
-  state.chunks = [];
-  if (!blob.size) {
-    activeRecorderUi().status.textContent = "That recording was empty. Tap and try again.";
-    return;
-  }
-  if (state.trackId === "talk") await submitTalk({ blob });
-  else await submitPractice({ blob });
-}
-
-function speechRecognitionAvailable() {
-  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-}
-
-function recognizeOnce() {
-  const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Ctor) return Promise.resolve("");
-  return new Promise((resolve) => {
-    const recognition = new Ctor();
-    recognition.lang = "pa-IN";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-    const timer = setTimeout(() => {
-      try { recognition.stop(); } catch { /* already stopped */ }
-      resolve("");
-    }, 4000);
-    recognition.onresult = (event) => {
-      clearTimeout(timer);
-      resolve(event.results?.[0]?.[0]?.transcript || "");
-    };
-    recognition.onerror = () => {
-      clearTimeout(timer);
-      resolve("");
-    };
-    recognition.onend = () => {
-      clearTimeout(timer);
-    };
-    try {
-      recognition.start();
-    } catch {
-      clearTimeout(timer);
-      resolve("");
-    }
+  speakText({
+    text: gurmukhi || roman,
+    gurmukhi,
+    pace: state.talkPace,
+    languageCode: "pa-IN",
+    chunked: false,
   });
 }
 
-async function submitPractice({ blob, transcript }) {
-  const item = currentItem();
-  if (!item || state.busy) return;
-  state.busy = true;
-  document.body.classList.add("busy");
-  try {
-    let heard = transcript || "";
-    if (!state.live && !heard && blob && speechRecognitionAvailable()) {
-      els.recordStatus.textContent = "Demo listening…";
-      heard = await recognizeOnce();
-    }
-    if (!state.live && !heard) {
-      els.recordStatus.textContent = "Demo mode could not hear the words. Type what you said below.";
-      els.demoForm.classList.remove("hidden");
-      els.demoTranscript.focus();
-      return;
-    }
-    const form = new FormData();
-    form.set("trackId", state.trackId);
-    form.set("itemId", item.id);
-    if (heard) form.set("transcript", heard);
-    if (blob) form.set("audio", blob, blob.type.includes("mp4") ? "speech.mp4" : "speech.webm");
-    const response = await fetch("/api/evaluate", { method: "POST", body: form });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Could not score that attempt.");
-    state.lastResult = data;
-    showResult(data);
-    els.recordStatus.textContent = "Tap to speak";
-    await playCoaching(data);
-  } catch (error) {
-    els.recordStatus.textContent = error.message;
-  } finally {
-    state.busy = false;
-    document.body.classList.remove("busy");
-  }
-}
-
-function showResult(data) {
-  els.resultCard.classList.remove("hidden", "spot_on", "almost", "tweak");
-  els.resultCard.classList.add(data.verdict || "tweak");
-  els.verdictLabel.textContent = data.verdictLabel || "Let's tweak it";
-  els.scoreLine.textContent = `Score ${data.score ?? "—"}`;
-  els.heardRoman.textContent = data.heardRoman || "—";
-  els.heardGurmukhi.textContent = data.heardGurmukhi || "";
-  els.whatWasRight.textContent = data.whatWasRight || "";
-  els.corrections.innerHTML = "";
-  for (const line of data.corrections || []) {
-    const item = document.createElement("li");
-    item.textContent = line;
-    els.corrections.appendChild(item);
-  }
-  if (data.verdict === "spot_on" || data.verdict === "almost") {
-    markComplete(state.trackId, currentItem().id);
-  }
-  applyGurmukhi();
-  els.resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
-}
-
-function markComplete(trackId, itemId) {
-  const progress = trackProgress(trackId);
-  const saved = progress.tracks[trackId];
-  if (!saved.completed.includes(itemId)) saved.completed.push(itemId);
-  saveProgress(progress);
-}
-
-function isBlankTranscript(text) {
-  return !String(text || "").replace(/[\s.,!?…\-–—]/g, "");
-}
-
-// Returns { outcome: "ok" | "empty" | "error" | "cancelled", message? }.
-// handsFree = true routes status text to the hands-free pill and treats a blank
-// transcript as "empty" instead of showing a reply or an error.
-// Break down pill: always gives instant visible feedback, interrupts Sartaj's current
-// audio, pauses hands-free capture while the breakdown runs, then resumes listening.
-async function requestBreakdown(button, phrase) {
-  if (state.talkRequestInFlight) {
-    if (!hf.active) els.talkStatus.textContent = "Sartaj is still answering… one moment.";
+async function speakFullLesson(lesson, playBtn, cardEl) {
+  unlockAudioPlayback();
+  if (state.playingLessonId === lesson.id) {
+    stopAudio();
     return;
-  }
-  const label = button.textContent;
-  button.disabled = true;
-  button.textContent = "Breaking down…";
-  button.classList.add("is-working");
-  const wasHandsFree = hf.active;
-  if (wasHandsFree) {
-    hf.paused = true;
-    clearHandsFreeTimers();
-    stopHandsFreeRecorderSilently();
-    setHandsFreeState("thinking", "Breaking down…");
-  } else {
-    els.talkStatus.textContent = "Breaking down…";
   }
   stopAudio();
-  // Only a reply still playing could be holding busy now; the request itself is done.
-  state.busy = false;
+  const token = ++state.lessonPlayToken;
+  state.playingLessonId = lesson.id;
+  playBtn.classList.add("playing");
+  playBtn.textContent = "Stop";
+
+  const itemEls = cardEl.querySelectorAll(".lesson-item");
   try {
-    await submitTalk({ transcript: `Break down this sentence word by word: ${phrase}`, breakdown: true });
+    for (let i = 0; i < lesson.items.length; i += 1) {
+      if (token !== state.lessonPlayToken) break;
+      const item = lesson.items[i];
+      itemEls.forEach((el, idx) => el.classList.toggle("speaking-now", idx === i));
+      itemEls[i]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+      await speakText({
+        text: item.punjabiGurmukhi || item.punjabiRoman,
+        gurmukhi: item.punjabiGurmukhi,
+        pace: state.talkPace,
+        languageCode: "pa-IN",
+        chunked: false,
+      });
+      if (token !== state.lessonPlayToken) break;
+
+      // Brief Pimsleur-style repeat pause between phrases.
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+    }
   } finally {
-    button.disabled = false;
-    button.textContent = label;
-    button.classList.remove("is-working");
-    if (wasHandsFree && hf.active) {
-      hf.paused = false;
-      scheduleHandsFreeListen(hf.token, HF_ECHO_SETTLE_MS);
-    } else if (hf.paused) {
-      hf.paused = false;
+    if (token === state.lessonPlayToken) {
+      stopLessonPlayback();
     }
   }
 }
 
-async function replayTrack4Reply(reply) {
-  // Replay at the slider's current speed. Stop hands-free capture meanwhile so
-  // Sartaj's voice is not recorded as Clayton speaking, then listen again.
-  const wasHandsFree = hf.active;
-  if (wasHandsFree) {
-    hf.paused = true;
-    clearHandsFreeTimers();
-    stopHandsFreeRecorderSilently();
-    setHandsFreeState("speaking", "Replaying…");
-  }
-  try {
-    await playTrack4Reply(reply);
-  } finally {
-    if (wasHandsFree && hf.active) {
-      hf.paused = false;
-      scheduleHandsFreeListen(hf.token, HF_ECHO_SETTLE_MS);
-    } else if (hf.paused) {
-      hf.paused = false;
+function renderLessons(highlightId = null) {
+  els.lessonsList.innerHTML = "";
+  if (!state.lessons.length) {
+    const empty = document.createElement("div");
+    empty.className = "lessons-empty";
+    empty.innerHTML = `
+      <h3>Your custom lessons live here</h3>
+      <p>Tell Sartaj in chat what you want to practice, or tap a starter topic below to build a speakable lesson in seconds.</p>
+      <div class="quick-topics"></div>
+    `;
+    const chipsWrap = empty.querySelector(".quick-topics");
+    for (const topic of QUICK_TOPICS) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "topic-chip";
+      chip.textContent = topic;
+      chip.addEventListener("click", () => {
+        els.lessonTopicInput.value = topic;
+        generateLessonFromBar(topic);
+      });
+      chipsWrap.appendChild(chip);
     }
+    els.lessonsList.appendChild(empty);
+    return;
   }
+
+  for (const lesson of state.lessons) {
+    const card = document.createElement("article");
+    card.className = "lesson-card" + (highlightId === lesson.id ? " highlight" : "");
+    card.dataset.lessonId = lesson.id;
+
+    const head = document.createElement("div");
+    head.className = "lesson-card-head";
+
+    const headTop = document.createElement("div");
+    headTop.className = "lesson-head-top";
+    const meta = document.createElement("div");
+
+    const levelEl = document.createElement("span");
+    levelEl.className = "lesson-level";
+    levelEl.textContent = lesson.level || "Intermediate";
+    meta.appendChild(levelEl);
+
+    const titleEl = document.createElement("h3");
+    titleEl.className = "lesson-title";
+    titleEl.textContent = lesson.title || "Custom Punjabi Lesson";
+    meta.appendChild(titleEl);
+
+    if (lesson.summary) {
+      const sumEl = document.createElement("p");
+      sumEl.className = "lesson-summary";
+      sumEl.textContent = lesson.summary;
+      meta.appendChild(sumEl);
+    }
+    headTop.appendChild(meta);
+    head.appendChild(headTop);
+
+    const headActions = document.createElement("div");
+    headActions.className = "lesson-head-actions";
+
+    const playAllBtn = document.createElement("button");
+    playAllBtn.type = "button";
+    playAllBtn.className = "lesson-play-btn";
+    playAllBtn.textContent = "Speak full lesson";
+    playAllBtn.addEventListener("click", () => speakFullLesson(lesson, playAllBtn, card));
+    headActions.appendChild(playAllBtn);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "lesson-delete-btn";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => deleteLesson(lesson.id));
+    headActions.appendChild(delBtn);
+
+    head.appendChild(headActions);
+    card.appendChild(head);
+
+    const ul = document.createElement("ul");
+    ul.className = "lesson-items";
+
+    for (const item of lesson.items) {
+      const li = document.createElement("li");
+      li.className = "lesson-item";
+
+      const romanEl = document.createElement("p");
+      romanEl.className = "lesson-item-roman";
+      romanEl.textContent = item.punjabiRoman || "";
+      li.appendChild(romanEl);
+
+      if (item.punjabiGurmukhi) {
+        const gEl = document.createElement("p");
+        gEl.className = "lesson-item-gurmukhi gurmukhi";
+        gEl.textContent = item.punjabiGurmukhi;
+        li.appendChild(gEl);
+      }
+
+      if (item.english) {
+        const engEl = document.createElement("p");
+        engEl.className = "lesson-item-english";
+        engEl.textContent = item.english;
+        li.appendChild(engEl);
+      }
+
+      if (item.note) {
+        const noteEl = document.createElement("p");
+        noteEl.className = "lesson-item-note";
+        noteEl.textContent = item.note;
+        li.appendChild(noteEl);
+      }
+
+      const itemActions = document.createElement("div");
+      itemActions.className = "lesson-item-actions";
+
+      const speakBtn = document.createElement("button");
+      speakBtn.type = "button";
+      speakBtn.className = "mini-btn";
+      speakBtn.textContent = "Speak";
+      speakBtn.addEventListener("click", async () => {
+        unlockAudioPlayback();
+        stopAudio();
+        speakBtn.disabled = true;
+        speakBtn.textContent = "Speaking…";
+        li.classList.add("speaking-now");
+        try {
+          await speakText({
+            text: item.punjabiGurmukhi || item.punjabiRoman,
+            gurmukhi: item.punjabiGurmukhi,
+            pace: state.talkPace,
+            languageCode: "pa-IN",
+            chunked: false,
+          });
+        } finally {
+          speakBtn.disabled = false;
+          speakBtn.textContent = "Speak";
+          li.classList.remove("speaking-now");
+        }
+      });
+      itemActions.appendChild(speakBtn);
+
+      const practiceBtn = document.createElement("button");
+      practiceBtn.type = "button";
+      practiceBtn.className = "mini-btn accent";
+      practiceBtn.textContent = "Practice";
+      practiceBtn.addEventListener("click", () => practiceLessonItem(item));
+      itemActions.appendChild(practiceBtn);
+
+      li.appendChild(itemActions);
+      ul.appendChild(li);
+    }
+
+    card.appendChild(ul);
+    els.lessonsList.appendChild(card);
+  }
+
+  if (highlightId) {
+    setTimeout(() => {
+      const card = els.lessonsList.querySelector(`[data-lesson-id="${CSS.escape(highlightId)}"]`);
+      if (card) card.classList.remove("highlight");
+    }, 2200);
+  }
+}
+
+async function generateLessonFromBar(rawTopic) {
+  const topic = String(rawTopic || els.lessonTopicInput.value || "").trim();
+  if (!topic) return;
+  els.makeLessonBtn.disabled = true;
+  els.lessonTopicInput.disabled = true;
+  els.lessonStatus.textContent = `Building lesson on "${topic}"…`;
+  els.lessonStatus.classList.remove("hidden");
+  try {
+    const response = await fetch("/api/lesson", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        topic,
+        level: "Intermediate",
+        count: 5,
+        history: state.talkHistory.slice(-6),
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not create lesson.");
+    if (data.lesson) {
+      addLessonToPanel(data.lesson, { highlight: true });
+      els.lessonTopicInput.value = "";
+      els.lessonStatus.classList.add("hidden");
+    }
+  } catch (err) {
+    els.lessonStatus.textContent = err.message || "Could not build that lesson.";
+  } finally {
+    els.makeLessonBtn.disabled = false;
+    els.lessonTopicInput.disabled = false;
+  }
+}
+
+// ---------------- Free Chat Submit ----------------
+
+function isBlankTranscript(text) {
+  return !String(text || "").replace(/[\s.,!?…-]+/g, "").trim();
 }
 
 async function submitTalk({ blob, transcript, handsFree = false, token = 0, breakdown = false }) {
   if (state.busy) return { outcome: "busy" };
   state.busy = true;
-  state.talkRequestInFlight = true;
   const stale = () => handsFree && (!hf.active || token !== hf.token);
-  const setStatus = (text) => {
-    if (handsFree) return;
-    els.talkStatus.textContent = text;
-  };
+
   try {
-    let heard = transcript || "";
-    if (!state.live && !heard && blob && speechRecognitionAvailable()) {
-      heard = await recognizeOnce();
-    }
+    const heard = String(transcript || "").trim();
     if (!state.live && !heard) {
-      if (handsFree) return { outcome: "empty" };
-      els.talkStatus.textContent = "Demo mode could not hear the words. Type your reply below.";
+      if (!handsFree) els.talkStatus.textContent = "Demo mode: type your message below.";
       return { outcome: "empty" };
     }
+
     const form = new FormData();
     if (heard) form.set("transcript", heard);
     if (blob) form.set("audio", blob, blob.type.includes("mp4") ? "speech.mp4" : "speech.webm");
     form.set("history", JSON.stringify(state.talkHistory));
-    // Tell /api/converse which sentence Sartaj is currently asking Clayton to repeat,
-    // so a misheard or mispronounced repeat is corrected instead of treated as a new topic.
-    const lastTutorTurn = [...state.talkHistory].reverse().find((turn) => turn.role === "assistant");
-    if (lastTutorTurn?.practiceTarget) {
-      form.set("targetPhrase", JSON.stringify(lastTutorTurn.practiceTarget));
+    const lastTutor = [...state.talkHistory].reverse().find((t) => t.role === "assistant");
+    if (lastTutor?.practiceTarget) {
+      form.set("targetPhrase", JSON.stringify(lastTutor.practiceTarget));
     }
     form.set("pace", String(state.talkPace));
-    if (!handsFree && !breakdown) els.talkStatus.textContent = "Sartaj is thinking…";
+    // Decouple text from audio so Sartaj's reply & any lesson appear immediately!
+    form.set("deferAudio", "true");
+
+    if (!handsFree) {
+      els.talkStatus.textContent = breakdown ? "Breaking down sentence…" : "Sartaj is thinking…";
+    }
+
     const response = await fetch("/api/converse", {
       method: "POST",
       body: form,
@@ -684,25 +912,30 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0, brea
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Sartaj could not reply.");
-    state.talkRequestInFlight = false;
     if (stale()) return { outcome: "cancelled" };
+
     if (handsFree && isBlankTranscript(data.heardRoman || heard) && isBlankTranscript(data.heardGurmukhi)) {
       return { outcome: "empty" };
     }
+
     addBubble({
       who: "You",
       roman: data.heardRoman || heard || "…",
       gurmukhi: data.heardGurmukhi || "",
       mine: true,
     });
+
+    if (data.lesson) {
+      addLessonToPanel(data.lesson, { highlight: true });
+    }
+
     addBubble({
       who: "Sartaj",
       reply: data,
       mine: false,
     });
+
     state.talkHistory.push({ role: "user", content: data.heardRoman || heard });
-    // Keep Sartaj's exact Punjabi phrase (left column) with the spoken line so a later
-    // "break that down" request knows which sentence he means.
     state.talkHistory.push({
       role: "assistant",
       content: data.spokenText || data.replyRoman || "",
@@ -712,725 +945,407 @@ async function submitTalk({ blob, transcript, handsFree = false, token = 0, brea
       practiceTarget: data.practiceTarget || null,
     });
     if (state.talkHistory.length > 16) state.talkHistory = state.talkHistory.slice(-16);
-    const progress = trackProgress("talk");
-    progress.tracks.talk.turns = (progress.tracks.talk.turns || 0) + 1;
-    saveProgress(progress);
+
     if (handsFree) {
       setHandsFreeState("speaking");
-      await playTrack4Reply(data, { handsFree: true, token });
+      await playReplyAudio(data, { useShared: true });
       return { outcome: stale() ? "cancelled" : "ok" };
     }
-    els.talkStatus.textContent = "Tap to speak";
-    await playTrack4Reply(data);
+
+    els.talkStatus.textContent = "Tap mic to speak";
+    await playReplyAudio(data, { useShared: false });
     return { outcome: "ok" };
   } catch (error) {
     if (stale()) return { outcome: "cancelled" };
-    setStatus(error.message);
+    if (!handsFree) els.talkStatus.textContent = error.message || "Could not reach Sartaj.";
     return { outcome: "error", message: error.message };
   } finally {
     state.busy = false;
-    state.talkRequestInFlight = false;
   }
 }
 
-const SILENT_WAV_URI =
-  "data:audio/wav;base64,UklGRmQGAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YUAG" +
-  "A".repeat(800);
+// ---------------- Voice Recording (Push-to-Talk) ----------------
 
-let sharedPlayer = null;
-let activeAudioDone = null;
-
-function getSharedPlayer() {
-  if (!sharedPlayer) {
-    sharedPlayer = new Audio();
-    sharedPlayer.playsInline = true;
-    sharedPlayer.preload = "auto";
-  }
-  return sharedPlayer;
+function pickMimeType() {
+  if (typeof MediaRecorder === "undefined") return "";
+  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || "";
 }
 
-// Must be called synchronously inside a user tap/click so iOS Safari and Android
-// Chrome allow subsequent async .play() calls on the same Audio element.
-function unlockAudioPlayback() {
+function createCompactRecorder(stream) {
+  const mimeType = pickMimeType();
+  const opts = {};
+  if (mimeType) opts.mimeType = mimeType;
+  opts.audioBitsPerSecond = 24000;
   try {
-    const player = getSharedPlayer();
-    player.muted = true;
-    player.src = SILENT_WAV_URI;
-    player.load();
-    const promise = player.play();
-    if (promise && typeof promise.then === "function") {
-      promise
-        .then(() => {
-          player.pause();
-          player.currentTime = 0;
-          player.muted = false;
-        })
-        .catch(() => {
-          player.muted = false;
-        });
-    } else {
-      player.muted = false;
-    }
+    return new MediaRecorder(stream, opts);
   } catch {
-    // Ignore browsers that block silent playback.
+    return mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
   }
 }
 
-function stopAudio() {
-  if (state.audio) {
-    state.audio.onended = null;
-    state.audio.onerror = null;
-    try { state.audio.pause(); } catch { /* ignore */ }
-    state.audio = null;
-  }
-  if (activeAudioDone) {
-    const done = activeAudioDone;
-    activeAudioDone = null;
-    done();
-  }
-  if (window.speechSynthesis) window.speechSynthesis.cancel();
+function formatTime(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function speakBrowser(text, pace, lang) {
-  return new Promise((resolve) => {
-    if (!window.speechSynthesis || !text) {
-      resolve({ spoke: false });
-      return;
-    }
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang || "pa-IN";
-    utterance.rate = pace === "slow" ? 0.7 : 0.95;
-    const voices = window.speechSynthesis.getVoices();
-    const voice =
-      voices.find((entry) => entry.lang.toLowerCase().startsWith("pa")) ||
-      voices.find((entry) => entry.lang.toLowerCase().startsWith("hi")) ||
-      voices.find((entry) => entry.lang.toLowerCase().startsWith("en-in"));
-    if (voice) utterance.voice = voice;
-    const started = Date.now();
-    utterance.onend = () => resolve({ spoke: Date.now() - started > 250 });
-    utterance.onerror = () => resolve({ spoke: false });
-    window.speechSynthesis.speak(utterance);
-  });
-}
-
-async function playServerSpeech({ text, gurmukhi, pace, languageCode, signal, useShared = false, quietStatus = false }) {
-  const response = await fetch("/api/tts", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text, gurmukhi, pace, languageCode }),
-    signal,
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || "Could not play audio.");
-  if (signal?.aborted) return;
-  if (data.demo) {
-    const result = await speakBrowser(text, pace, languageCode === "en-IN" ? "en-IN" : "pa-IN");
-    if (!result?.spoke && !quietStatus) {
-      setPlayStatus("No speech voice in this browser. Read the model line on the card.");
-    }
+async function startRecording() {
+  unlockAudioPlayback();
+  stopAudio();
+  if (hf.active) stopHandsFree();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    els.talkStatus.textContent = "Mic unavailable in this browser. Type below instead.";
     return;
   }
-  if (!data.audioBase64) return;
-  await playAudioBase64({ audioBase64: data.audioBase64, mimeType: data.mimeType || data.audioMime, useShared });
-}
-
-function track4PlaybackRate(clipPace) {
-  const generated = Number(clipPace) > 0 ? Number(clipPace) : 1;
-  return Math.min(2, Math.max(0.5, state.talkPace / generated));
-}
-
-async function playAudioBase64({ audioBase64, mimeType, useShared = false, playbackRate = 1 }) {
-  if (!audioBase64) return;
-  const audio = useShared ? getSharedPlayer() : new Audio();
-  audio.muted = false;
-  audio.src = `data:${mimeType || "audio/wav"};base64,${audioBase64}`;
-  // Set the rate after src: loading a new source resets playbackRate to 1.
-  audio.preservesPitch = true;
-  audio.defaultPlaybackRate = playbackRate;
-  audio.playbackRate = playbackRate;
-  state.audio = audio;
-  await new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      audio.onended = null;
-      audio.onerror = null;
-      if (activeAudioDone === finish) activeAudioDone = null;
-      if (state.audio === audio) state.audio = null;
-      resolve();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.mediaStream = stream;
+    state.chunks = [];
+    const recorder = createCompactRecorder(stream);
+    state.recorder = recorder;
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) state.chunks.push(ev.data);
     };
-    activeAudioDone = finish;
-    audio.onended = finish;
-    audio.onerror = finish;
-    const playPromise = audio.play();
-    if (playPromise && typeof playPromise.catch === "function") {
-      playPromise.catch(finish);
-    }
-  });
-}
-
-function setPlayStatus(message) {
-  if (!state.trackId) return;
-  activeRecorderUi().status.textContent = message;
-}
-
-async function speakPunjabi(roman, gurmukhi, pace, languageCode) {
-  stopAudio();
-  setPlayStatus(pace === "slow" ? "Playing slowly…" : "Playing model…");
-  try {
-    await playServerSpeech({ text: roman, gurmukhi, pace, languageCode: languageCode === "en-IN" ? "en-IN" : "pa-IN" });
-    const status = activeRecorderUi().status.textContent;
-    if (status.startsWith("Playing")) setPlayStatus("Tap to speak");
-  } catch (error) {
-    setPlayStatus(error.message);
-  }
-}
-
-async function playCoaching(data) {
-  stopAudio();
-  try {
-    await playServerSpeech({
-      text: data.spokenCoaching,
-      pace: "normal",
-      languageCode: "en-IN",
-    });
-    await playServerSpeech({
-      text: data.modelRoman,
-      gurmukhi: data.modelGurmukhi,
-      pace: "normal",
-      languageCode: "pa-IN",
-    });
+    recorder.onstop = () => {
+      const mime = recorder.mimeType || "audio/webm";
+      const blob = new Blob(state.chunks, { type: mime });
+      cleanupRecordingStream();
+      if (blob.size > 400) submitTalk({ blob });
+      else els.talkStatus.textContent = "Recording was too short. Try again.";
+    };
+    recorder.start(100);
+    state.recording = true;
+    state.recordStartedAt = Date.now();
+    els.talkMicBtn.classList.add("recording");
+    els.talkMicBtn.setAttribute("aria-pressed", "true");
+    els.talkStatus.textContent = "Listening… tap again to send";
+    els.talkTimer.textContent = "0:00";
+    clearInterval(state.timerInterval);
+    state.timerInterval = setInterval(() => {
+      els.talkTimer.textContent = formatTime(Date.now() - state.recordStartedAt);
+    }, 250);
   } catch {
-    // Coaching playback is optional if the browser blocks autoplay.
+    els.talkStatus.textContent = "Microphone access was blocked.";
   }
 }
 
-// --- Track 4 Hands-free conversation mode (VAD + turn loop) ---
-const HF_POLL_MS = 60;
-const HF_CALIBRATE_MS = 350;
-const HF_SPEECH_CONFIRM_MS = 180;
-const HF_SILENCE_MS = 680;
-const HF_IDLE_RESET_MS = 15000;
-const HF_MAX_TURN_MS = 25000;
-const HF_ECHO_SETTLE_MS = 100;
+function cleanupRecordingStream() {
+  clearInterval(state.timerInterval);
+  state.timerInterval = null;
+  state.recording = false;
+  els.talkMicBtn.classList.remove("recording");
+  els.talkMicBtn.setAttribute("aria-pressed", "false");
+  els.talkTimer.textContent = "0:00";
+  if (state.mediaStream) {
+    state.mediaStream.getTracks().forEach((t) => t.stop());
+    state.mediaStream = null;
+  }
+  state.recorder = null;
+}
 
-const hf = {
-  active: false,
-  token: 0,
-  phase: "idle", // idle | listening | hearing | thinking | speaking | note
-  paused: false, // true while a Break down / Replay button turn uses the conversation
-  stream: null,
-  audioCtx: null,
-  analyser: null,
-  source: null,
-  floatBuf: null,
-  byteBuf: null,
-  recorder: null,
-  chunks: [],
-  pollId: null,
-  nextTimer: null,
-  abortController: null,
-};
+function stopRecording() {
+  if (!state.recording || !state.recorder) return;
+  try {
+    state.recorder.stop();
+  } catch {
+    cleanupRecordingStream();
+  }
+}
 
-const HF_LABELS = {
-  listening: "Listening — just speak",
-  hearing: "Hearing you…",
-  thinking: "Sartaj is thinking…",
-  speaking: "Sartaj is speaking…",
-};
+// ---------------- Hands-Free VAD Mode ----------------
 
 function setHandsFreeState(phase, customText) {
   hf.phase = phase;
   els.handsFreePill.dataset.state = phase;
   els.handsFreePillText.textContent = customText || HF_LABELS[phase] || "";
-  if (phase !== "listening" && phase !== "hearing") {
-    els.handsFreePill.style.setProperty("--level", "0");
-  }
 }
 
 function syncHandsFreeUi() {
+  els.handsFreeBtn.classList.toggle("active", hf.active);
   els.handsFreeBtn.setAttribute("aria-pressed", String(hf.active));
-  els.handsFreeBtnLabel.textContent = hf.active ? "Stop hands-free" : "Start hands-free";
+  els.handsFreeBtnLabel.textContent = hf.active ? "Stop hands-free" : "Hands-free";
   els.handsFreePill.classList.toggle("hidden", !hf.active);
   els.talkMicBtn.disabled = hf.active;
-  if (hf.active) {
-    els.talkStatus.textContent = "Hands-free is on";
-    els.talkTimer.textContent = "";
-  } else {
-    els.talkStatus.textContent = "Tap to speak";
-    els.talkTimer.textContent = "0:00";
-  }
 }
 
 function measureRms() {
-  if (!hf.analyser) return 0;
-  if (hf.analyser.getFloatTimeDomainData && hf.floatBuf) {
-    hf.analyser.getFloatTimeDomainData(hf.floatBuf);
-    let sum = 0;
-    for (let i = 0; i < hf.floatBuf.length; i += 1) {
-      const v = hf.floatBuf[i];
-      sum += v * v;
-    }
-    return Math.sqrt(sum / hf.floatBuf.length);
-  }
-  hf.analyser.getByteTimeDomainData(hf.byteBuf);
+  if (!hf.analyser || !hf.dataArray) return 0;
+  hf.analyser.getByteTimeDomainData(hf.dataArray);
   let sum = 0;
-  for (let i = 0; i < hf.byteBuf.length; i += 1) {
-    const v = (hf.byteBuf[i] - 128) / 128;
+  for (let i = 0; i < hf.dataArray.length; i += 1) {
+    const v = (hf.dataArray[i] - 128) / 128;
     sum += v * v;
   }
-  return Math.sqrt(sum / hf.byteBuf.length);
+  return Math.sqrt(sum / hf.dataArray.length);
 }
 
 function clearHandsFreeTimers() {
-  if (hf.pollId) {
-    clearInterval(hf.pollId);
-    hf.pollId = null;
-  }
-  if (hf.nextTimer) {
-    clearTimeout(hf.nextTimer);
-    hf.nextTimer = null;
-  }
+  clearInterval(hf.pollTimer);
+  hf.pollTimer = null;
+  clearTimeout(hf.resumeTimer);
+  hf.resumeTimer = null;
 }
 
 function stopHandsFreeRecorderSilently() {
-  const rec = hf.recorder;
+  if (!hf.recorder) return;
+  try {
+    hf.recorder.onstop = null;
+    if (hf.recorder.state !== "inactive") hf.recorder.stop();
+  } catch {}
   hf.recorder = null;
-  hf.chunks = [];
-  if (rec) {
-    rec.ondataavailable = null;
-    rec.onstop = null;
-    if (rec.state !== "inactive") {
-      try { rec.stop(); } catch { /* ignore */ }
-    }
-  }
 }
 
 function stopHandsFree() {
-  const wasActive = hf.active;
   hf.active = false;
   hf.token += 1;
   clearHandsFreeTimers();
   stopHandsFreeRecorderSilently();
   if (hf.abortController) {
-    try { hf.abortController.abort(); } catch { /* ignore */ }
+    try { hf.abortController.abort(); } catch {}
     hf.abortController = null;
   }
   stopAudio();
-  if (hf.source) {
-    try { hf.source.disconnect(); } catch { /* ignore */ }
-    hf.source = null;
+  if (hf.stream) {
+    hf.stream.getTracks().forEach((t) => t.stop());
+    hf.stream = null;
   }
   if (hf.audioCtx) {
-    try { hf.audioCtx.close(); } catch { /* ignore */ }
+    try { hf.audioCtx.close(); } catch {}
     hf.audioCtx = null;
   }
   hf.analyser = null;
-  hf.floatBuf = null;
-  hf.byteBuf = null;
-  if (hf.stream) {
-    hf.stream.getTracks().forEach((track) => track.stop());
-    hf.stream = null;
-  }
-  if (wasActive || els.handsFreeBtn?.getAttribute("aria-pressed") === "true") {
-    syncHandsFreeUi();
-  }
+  hf.dataArray = null;
+  setHandsFreeState("idle");
+  syncHandsFreeUi();
+  els.talkStatus.textContent = "Tap mic to speak";
 }
 
-// Track 4 reply playback: use the audio bundled in /api/converse when present,
-// otherwise fall back to /api/tts with the mixed English + Gurmukhi TTS text.
-async function playTrack4Reply(data, { handsFree = false, token = 0 } = {}) {
-  if (handsFree && (!hf.active || token !== hf.token)) return;
-  stopAudio();
-  const bundled = String(data.audioBase64 || "").trim();
-  if (bundled) {
-    try {
-      await playAudioBase64({
-        audioBase64: bundled,
-        mimeType: data.audioMime || data.mimeType || "audio/mpeg",
-        useShared: handsFree,
-        playbackRate: track4PlaybackRate(data.audioPace),
-      });
-      return;
-    } catch {
-      // Fall through to /api/tts.
-    }
-  }
-  if (handsFree && (!hf.active || token !== hf.token)) return;
-  const text = String(data.ttsText || data.spokenText || data.replyRoman || "").trim();
-  if (!text) return;
-  try {
-    await playServerSpeech({
-      text,
-      gurmukhi: "",
-      pace: state.talkPace,
-      languageCode: data.ttsLanguage === "en-IN" ? "en-IN" : "pa-IN",
-      signal: handsFree ? hf.abortController?.signal : undefined,
-      useShared: handsFree,
-      quietStatus: handsFree,
-    });
-  } catch (error) {
-    if (!handsFree) setPlayStatus(error.message);
-    // Playback failures should never break the hands-free loop.
-  }
-}
-
-function scheduleHandsFreeListen(token, delayMs) {
-  clearHandsFreeTimers();
-  hf.nextTimer = setTimeout(() => {
-    if (!hf.active || token !== hf.token || hf.paused) return;
+function scheduleHandsFreeListen(token, delayMs = HF_ECHO_SETTLE_MS) {
+  clearTimeout(hf.resumeTimer);
+  hf.resumeTimer = setTimeout(() => {
+    if (!hf.active || token !== hf.token) return;
     startHandsFreeListenCycle(token);
   }, delayMs);
 }
 
 async function startHandsFree() {
-  if (hf.active) return;
-  if (state.recording) stopRecording();
+  unlockAudioPlayback();
   stopAudio();
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    els.talkStatus.textContent = "This browser cannot record audio for hands-free mode.";
+  if (state.recording) stopRecording();
+  if (!navigator.mediaDevices?.getUserMedia) {
+    els.talkStatus.textContent = "Mic unavailable for hands-free mode.";
     return;
   }
-  // Unlock audio playback synchronously inside the tap gesture.
-  unlockAudioPlayback();
-  const token = ++hf.token;
-  hf.active = true;
-  syncHandsFreeUi();
-  setHandsFreeState("listening", "Starting mic…");
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    if (!hf.active || token !== hf.token) {
-      stream.getTracks().forEach((track) => track.stop());
-      return;
-    }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) {
-      stream.getTracks().forEach((track) => track.stop());
-      throw new Error("This browser does not support Web Audio voice detection.");
-    }
     const audioCtx = new AudioCtx();
-    if (audioCtx.state === "suspended") {
-      await audioCtx.resume().catch(() => {});
-    }
     const source = audioCtx.createMediaStreamSource(stream);
     const analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.smoothingTimeConstant = 0.2;
+    analyser.fftSize = 1024;
     source.connect(analyser);
+
+    hf.active = true;
+    hf.token += 1;
     hf.stream = stream;
     hf.audioCtx = audioCtx;
-    hf.source = source;
     hf.analyser = analyser;
-    hf.floatBuf = typeof analyser.getFloatTimeDomainData === "function" ? new Float32Array(analyser.fftSize) : null;
-    hf.byteBuf = new Uint8Array(analyser.fftSize);
-    startHandsFreeListenCycle(token);
-  } catch (error) {
-    const message =
-      error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError"
-        ? "Microphone permission is needed for hands-free mode."
-        : error?.message || "Could not start hands-free mode.";
+    hf.dataArray = new Uint8Array(analyser.fftSize);
+    syncHandsFreeUi();
+    setHandsFreeState("calibrating");
+
+    const token = hf.token;
+    const samples = [];
+    const calStart = Date.now();
+    const calInterval = setInterval(() => {
+      if (!hf.active || token !== hf.token) {
+        clearInterval(calInterval);
+        return;
+      }
+      samples.push(measureRms());
+      if (Date.now() - calStart >= HF_CALIBRATE_MS) {
+        clearInterval(calInterval);
+        const avg = samples.reduce((a, b) => a + b, 0) / Math.max(1, samples.length);
+        hf.noiseFloor = Math.max(0.012, Math.min(0.06, avg));
+        startHandsFreeListenCycle(token);
+      }
+    }, 40);
+  } catch {
+    els.talkStatus.textContent = "Microphone access was blocked.";
     stopHandsFree();
-    els.talkStatus.textContent = message;
   }
 }
 
 function startHandsFreeListenCycle(token) {
-  if (!hf.active || token !== hf.token || !hf.stream || hf.paused) return;
-  if (hf.stream.getAudioTracks().every((track) => track.readyState !== "live")) {
-    stopHandsFree();
-    els.talkStatus.textContent = "Microphone disconnected. Tap Start hands-free to resume.";
-    return;
-  }
-  if (hf.audioCtx && hf.audioCtx.state === "suspended") {
-    hf.audioCtx.resume().catch(() => {});
-  }
+  if (!hf.active || token !== hf.token || !hf.stream) return;
   clearHandsFreeTimers();
   stopHandsFreeRecorderSilently();
   setHandsFreeState("listening");
 
-  const mimeType = pickMimeType();
-  const recorder = mimeType
-    ? new MediaRecorder(hf.stream, { mimeType })
-    : new MediaRecorder(hf.stream);
-  const chunks = [];
+  hf.chunks = [];
+  const recorder = createCompactRecorder(hf.stream);
   hf.recorder = recorder;
-  hf.chunks = chunks;
-  recorder.ondataavailable = (event) => {
-    if (event.data && event.data.size) chunks.push(event.data);
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) hf.chunks.push(ev.data);
   };
+  recorder.start(100);
 
-  let submitOnStop = false;
-  recorder.onstop = async () => {
-    if (hf.recorder === recorder) hf.recorder = null;
-    if (!submitOnStop || !hf.active || token !== hf.token) return;
-    const type = recorder.mimeType || chunks[0]?.type || "audio/webm";
-    const blob = new Blob(chunks, { type });
-    if (!blob.size) {
-      scheduleHandsFreeListen(token, 200);
-      return;
-    }
-    await finishHandsFreeTurn(blob, token);
-  };
+  const cycleStart = Date.now();
+  let speechStart = 0;
+  let lastLoudAt = 0;
+  let speakingConfirmed = false;
+  const threshold = Math.max(0.022, hf.noiseFloor * 2.15);
 
-  try {
-    recorder.start(250);
-  } catch {
-    try {
-      recorder.start();
-    } catch {
-      stopHandsFree();
-      els.talkStatus.textContent = "Could not start recording. Try again.";
-      return;
-    }
-  }
-
-  const startedAt = Date.now();
-  const noiseSamples = [];
-  let threshold = 0.022;
-  let speechDetected = false;
-  let speechStartedAt = 0;
-  let aboveSince = 0;
-  let belowSince = 0;
-
-  hf.pollId = setInterval(() => {
+  hf.pollTimer = setInterval(() => {
     if (!hf.active || token !== hf.token) {
       clearHandsFreeTimers();
       return;
     }
     const now = Date.now();
-    const elapsed = now - startedAt;
     const rms = measureRms();
 
-    // Visual voice level bar (0..1).
-    const level = Math.min(1, Math.max(0, (rms - 0.004) / Math.max(0.06, threshold * 2.5)));
-    els.handsFreePill.style.setProperty("--level", level.toFixed(2));
-
-    // Adaptive noise floor calibration over the first ~350ms.
-    if (elapsed < HF_CALIBRATE_MS) {
-      noiseSamples.push(rms);
-      // Lower-quartile level, so a word spoken during calibration does not inflate the floor.
-      const sorted = noiseSamples.slice().sort((a, b) => a - b);
-      const floor = sorted[Math.floor((sorted.length - 1) * 0.25)];
-      threshold = Math.min(0.09, Math.max(0.018, floor * 2.4));
-      return;
-    }
-
-    const loud = rms > threshold;
-    if (!speechDetected) {
-      if (loud) {
-        if (!aboveSince) aboveSince = now;
-        if (now - aboveSince >= HF_SPEECH_CONFIRM_MS) {
-          speechDetected = true;
-          speechStartedAt = now;
-          belowSince = 0;
-          setHandsFreeState("hearing");
-        }
-      } else {
-        aboveSince = 0;
-        // Gently track slow ambient noise shifts while idle.
-        threshold = Math.min(0.09, Math.max(0.018, threshold * 0.98 + rms * 2.4 * 0.02));
-        // Refresh rolling recorder buffer after 15s of silence so chunks do not grow unbounded.
-        if (elapsed >= HF_IDLE_RESET_MS) {
-          clearHandsFreeTimers();
-          submitOnStop = false;
-          stopHandsFreeRecorderSilently();
-          startHandsFreeListenCycle(token);
-        }
+    if (rms > threshold) {
+      lastLoudAt = now;
+      if (!speechStart) speechStart = now;
+      if (!speakingConfirmed && now - speechStart >= HF_SPEECH_CONFIRM_MS) {
+        speakingConfirmed = true;
+        setHandsFreeState("hearing");
       }
-      return;
+    } else if (!speakingConfirmed && speechStart && now - lastLoudAt > 180) {
+      speechStart = 0;
     }
 
-    // Speech is in progress: end turn after ~1.0s of silence or at the 25s safety cap.
-    if (loud) {
-      belowSince = 0;
-    } else if (!belowSince) {
-      belowSince = now;
-    }
-    const silentFor = belowSince ? now - belowSince : 0;
-    const spokenFor = now - speechStartedAt;
-    if (silentFor >= HF_SILENCE_MS || spokenFor >= HF_MAX_TURN_MS) {
+    if (speakingConfirmed && (now - lastLoudAt >= HF_SILENCE_MS || now - speechStart >= HF_MAX_TURN_MS)) {
       clearHandsFreeTimers();
-      submitOnStop = true;
-      setHandsFreeState("thinking");
-      if (recorder.state !== "inactive") {
-        try { recorder.stop(); } catch { scheduleHandsFreeListen(token, 200); }
-      }
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || "audio/webm";
+        const blob = new Blob(hf.chunks, { type: mime });
+        finishHandsFreeTurn(blob, token);
+      };
+      try { recorder.stop(); } catch {}
+      return;
+    }
+
+    if (!speakingConfirmed && now - cycleStart >= HF_IDLE_RESET_MS) {
+      // Restart buffer periodically while idle so recordings stay tiny.
+      startHandsFreeListenCycle(token);
     }
   }, HF_POLL_MS);
 }
 
 async function finishHandsFreeTurn(blob, token) {
   if (!hf.active || token !== hf.token) return;
-  setHandsFreeState("thinking");
+  if (!blob || blob.size < 500) {
+    scheduleHandsFreeListen(token, 120);
+    return;
+  }
   hf.abortController = new AbortController();
+  setHandsFreeState("thinking");
   const result = await submitTalk({ blob, handsFree: true, token });
   hf.abortController = null;
   if (!hf.active || token !== hf.token) return;
-
-  if (result.outcome === "empty") {
-    setHandsFreeState("note", "Didn’t catch that — listening again");
-    scheduleHandsFreeListen(token, 950);
-    return;
-  }
-  if (result.outcome === "error") {
-    setHandsFreeState("note", result.message || "Couldn’t reach Sartaj — listening again");
-    scheduleHandsFreeListen(token, 1400);
-    return;
-  }
-  // After Sartaj finishes speaking, wait ~180ms for room echo to settle, then listen again.
+  if (result.outcome === "cancelled") return;
   scheduleHandsFreeListen(token, HF_ECHO_SETTLE_MS);
 }
 
-function goHome() {
-  stopHandsFree();
-  stopRecordingSafe();
-  stopAudio();
-  state.trackId = null;
-  showView("home");
-  renderHome();
-}
-
-function stopRecordingSafe() {
-  if (state.recording) stopRecording();
-}
-
-els.backBtn.addEventListener("click", goHome);
-els.gurmukhiToggle.addEventListener("click", () => {
-  state.gurmukhi = !state.gurmukhi;
-  const progress = loadProgress();
-  progress.gurmukhi = state.gurmukhi;
-  saveProgress(progress);
-  applyGurmukhi();
-});
-els.hintBtn.addEventListener("click", () => {
-  state.hintOn = !state.hintOn;
-  renderPractice();
-});
-els.playNormalBtn.addEventListener("click", () => {
-  const item = currentItem();
-  if (item) speakPunjabi(item.roman, item.gurmukhi, "normal");
-});
-els.playSlowBtn.addEventListener("click", () => {
-  const item = currentItem();
-  if (item) speakPunjabi(item.roman, item.gurmukhi, "slow");
-});
-els.micBtn.addEventListener("click", () => {
-  if (state.recording) stopRecording();
-  else startRecording();
-});
-els.talkMicBtn.addEventListener("click", () => {
-  if (hf.active) return;
-  if (state.recording) stopRecording();
-  else startRecording();
-});
-els.handsFreeBtn.addEventListener("click", () => {
-  if (hf.active) stopHandsFree();
-  else startHandsFree();
-});
-window.addEventListener("pagehide", () => stopHandsFree());
-els.tryAgainBtn.addEventListener("click", () => {
-  els.resultCard.classList.add("hidden");
-  els.demoTranscript.value = "";
-  els.recordStatus.textContent = "Tap to speak";
-});
-els.nextBtn.addEventListener("click", () => {
-  const track = currentTrack();
-  if (!track) return;
-  const progress = trackProgress(track.id);
-  if (state.index < track.items.length - 1) {
-    state.index += 1;
-    progress.tracks[track.id].index = state.index;
-    saveProgress(progress);
-    state.hintOn = false;
-    renderPractice();
-  } else {
-    goHome();
-  }
-});
-els.replayCoachBtn.addEventListener("click", async () => {
-  if (!state.lastResult) return;
-  setPlayStatus("Playing coaching…");
-  try {
-    await playServerSpeech({
-      text: state.lastResult.spokenCoaching,
-      pace: "normal",
-      languageCode: "en-IN",
-    });
-    if (els.recordStatus.textContent.startsWith("Playing")) setPlayStatus("Tap to speak");
-  } catch (error) {
-    setPlayStatus(error.message);
-  }
-});
-els.replayModelBtn.addEventListener("click", () => {
-  const item = currentItem();
-  if (item) speakPunjabi(item.roman, item.gurmukhi, "normal");
-});
-els.demoForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const transcript = els.demoTranscript.value.trim();
-  if (transcript) submitPractice({ transcript });
-});
-els.talkDemoForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const transcript = els.talkTranscript.value.trim();
-  if (transcript) {
-    els.talkTranscript.value = "";
-    submitTalk({ transcript });
-  }
-});
-
-const TALK_PACE_KEY = "sartajTalkPace";
-
-function clampTalkPace(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 1;
-  return Math.min(1.4, Math.max(0.6, Math.round(n * 20) / 20));
-}
+// ---------------- Boot & Event Wiring ----------------
 
 function initTalkSpeed() {
-  const slider = document.getElementById("talkSpeed");
-  const readout = document.getElementById("talkSpeedValue");
-  if (!slider) return;
-  let saved = null;
-  try { saved = localStorage.getItem(TALK_PACE_KEY); } catch { /* ignore */ }
-  state.talkPace = saved === null ? 1 : clampTalkPace(saved);
-  const render = () => {
-    slider.value = String(state.talkPace);
-    if (readout) readout.textContent = `${state.talkPace.toFixed(2)}x`;
-  };
-  render();
-  slider.addEventListener("input", () => {
-    state.talkPace = clampTalkPace(slider.value);
-    if (readout) readout.textContent = `${state.talkPace.toFixed(2)}x`;
-    try { localStorage.setItem(TALK_PACE_KEY, String(state.talkPace)); } catch { /* ignore */ }
+  let saved = 1.0;
+  try {
+    const raw = localStorage.getItem(TALK_PACE_KEY);
+    if (raw !== null) saved = clampTalkPace(raw);
+  } catch {}
+  state.talkPace = saved;
+  els.talkSpeed.value = String(saved);
+  els.talkSpeedValue.textContent = `${saved.toFixed(2)}x`;
+  els.talkSpeed.addEventListener("input", () => {
+    const pace = clampTalkPace(els.talkSpeed.value);
+    state.talkPace = pace;
+    els.talkSpeedValue.textContent = `${pace.toFixed(2)}x`;
+    try { localStorage.setItem(TALK_PACE_KEY, String(pace)); } catch {}
+  });
+}
+
+function wireEvents() {
+  els.gurmukhiToggle.addEventListener("click", () => {
+    state.showGurmukhi = !state.showGurmukhi;
+    applyGurmukhiPreference();
+    try { localStorage.setItem(GURMUKHI_KEY, state.showGurmukhi ? "1" : "0"); } catch {}
+  });
+
+  els.tabChat.addEventListener("click", () => switchMobileTab("chat"));
+  els.tabLessons.addEventListener("click", () => switchMobileTab("lessons"));
+
+  els.clearChatBtn.addEventListener("click", () => {
+    stopAudio();
+    addWelcomeBubble();
+  });
+
+  els.talkForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    unlockAudioPlayback();
+    const text = els.talkTranscript.value.trim();
+    if (!text) return;
+    els.talkTranscript.value = "";
+    submitTalk({ transcript: text });
+  });
+
+  els.talkMicBtn.addEventListener("click", () => {
+    if (state.recording) stopRecording();
+    else startRecording();
+  });
+
+  els.handsFreeBtn.addEventListener("click", () => {
+    if (hf.active) stopHandsFree();
+    else startHandsFree();
+  });
+
+  els.lessonForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    generateLessonFromBar();
   });
 }
 
 async function boot() {
-  const [status, lessons] = await Promise.all([
-    fetch("/api/status").then((response) => response.json()),
-    fetch("/api/lessons").then((response) => response.json()),
-  ]);
-  state.live = Boolean(status.live);
-  state.tracks = lessons.tracks;
-  state.opener = lessons.opener;
-  const progress = loadProgress();
-  state.gurmukhi = Boolean(progress.gurmukhi);
+  try {
+    const savedG = localStorage.getItem(GURMUKHI_KEY);
+    if (savedG === "0") state.showGurmukhi = false;
+  } catch {}
+  applyGurmukhiPreference();
   initTalkSpeed();
-  setBanner();
-  applyGurmukhi();
-  renderHome();
-  showView("home");
+  wireEvents();
+
+  state.lessons = loadLessons();
+  renderLessons();
+  updateLessonCounts();
+  addWelcomeBubble();
+
+  try {
+    const res = await fetch("/api/status");
+    const info = await res.json();
+    state.live = Boolean(info.live);
+    state.brain = info.brain || "sarvam";
+    state.chatModel = info.models?.chat || "";
+    if (state.live) {
+      const label = state.brain === "xai" ? "Live · Grok" : "Live · Sarvam";
+      els.statusPill.textContent = label;
+      els.statusPill.classList.remove("demo");
+      els.modeBanner.classList.add("hidden");
+    } else {
+      els.statusPill.textContent = "Demo mode";
+      els.statusPill.classList.add("demo");
+      els.modeBanner.textContent = "Demo mode — add SARVAM_API_KEY (and optional XAI_API_KEY) for live voice and tutoring.";
+      els.modeBanner.classList.remove("hidden");
+    }
+  } catch {
+    els.statusPill.textContent = "Offline";
+    els.statusPill.classList.add("demo");
+  }
 }
 
-boot().catch((error) => {
-  els.modeBanner.textContent = error.message || "Could not load Sartaj.";
-  els.modeBanner.classList.remove("hidden");
-});
+boot();
