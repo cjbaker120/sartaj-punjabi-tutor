@@ -374,3 +374,243 @@ h2 { font-size: 28px; }
   .app { padding-top: 28px; }
   h2, .prompt-card h2 { font-size: 32px; }
 }
+
+/* Track 4: tap-to-speak + hands-free controls */
+.talk-controls {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 22px;
+}
+
+.talk-control {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.control-label {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.handsfree-btn {
+  min-width: 132px;
+  height: 92px;
+  border: 2px solid var(--leaf);
+  border-radius: 28px;
+  background: var(--leaf-soft);
+  color: var(--leaf);
+  cursor: pointer;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  padding: 0 14px;
+  font-weight: 800;
+  font-size: 15px;
+  line-height: 1.15;
+}
+
+.handsfree-btn[aria-pressed="true"] {
+  background: var(--leaf);
+  color: #f4fff8;
+}
+
+.handsfree-btn:disabled,
+.mic:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.handsfree-icon,
+.hf-bars {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+}
+
+.handsfree-icon span,
+.hf-bars span {
+  display: block;
+  width: 4px;
+  border-radius: 99px;
+  background: currentColor;
+}
+
+.handsfree-icon span:nth-child(1),
+.handsfree-icon span:nth-child(5) { height: 8px; }
+.handsfree-icon span:nth-child(2),
+.handsfree-icon span:nth-child(4) { height: 15px; }
+.handsfree-icon span:nth-child(3) { height: 22px; }
+
+.handsfree-btn[aria-pressed="true"] .handsfree-icon span {
+  animation: hf-wave 1s ease-in-out infinite;
+}
+.handsfree-btn[aria-pressed="true"] .handsfree-icon span:nth-child(2) { animation-delay: 0.12s; }
+.handsfree-btn[aria-pressed="true"] .handsfree-icon span:nth-child(3) { animation-delay: 0.24s; }
+.handsfree-btn[aria-pressed="true"] .handsfree-icon span:nth-child(4) { animation-delay: 0.36s; }
+.handsfree-btn[aria-pressed="true"] .handsfree-icon span:nth-child(5) { animation-delay: 0.48s; }
+
+@keyframes hf-wave {
+  50% { transform: scaleY(0.45); }
+}
+
+.hf-pill {
+  --level: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  font-weight: 800;
+  font-size: 14px;
+  color: var(--ink);
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.hf-pill .hf-bars { height: 18px; color: var(--leaf); }
+
+.hf-pill .hf-bars span {
+  height: 18px;
+  transform-origin: center;
+  transform: scaleY(calc(0.25 + var(--level) * var(--w, 0.75)));
+  transition: transform 0.08s linear;
+}
+.hf-pill .hf-bars span:nth-child(1),
+.hf-pill .hf-bars span:nth-child(5) { --w: 0.45; }
+.hf-pill .hf-bars span:nth-child(2),
+.hf-pill .hf-bars span:nth-child(4) { --w: 0.75; }
+.hf-pill .hf-bars span:nth-child(3) { --w: 1; }
+
+.hf-pill[data-state="hearing"] {
+  background: var(--leaf);
+  border-color: var(--leaf);
+  color: #f4fff8;
+}
+.hf-pill[data-state="hearing"] .hf-bars { color: #f4fff8; }
+
+.hf-pill[data-state="thinking"] {
+  background: #fff4df;
+  border-color: #efd2a4;
+  color: #6a4314;
+}
+.hf-pill[data-state="thinking"] .hf-bars span {
+  animation: hf-dot 1s ease-in-out infinite;
+}
+.hf-pill[data-state="thinking"] .hf-bars span:nth-child(2) { animation-delay: 0.15s; }
+.hf-pill[data-state="thinking"] .hf-bars span:nth-child(3) { animation-delay: 0.3s; }
+.hf-pill[data-state="thinking"] .hf-bars span:nth-child(4) { animation-delay: 0.45s; }
+.hf-pill[data-state="thinking"] .hf-bars span:nth-child(5) { animation-delay: 0.6s; }
+
+.hf-pill[data-state="speaking"] {
+  background: #f8e4d4;
+  border-color: #efc9ad;
+  color: var(--saffron-deep);
+}
+.hf-pill[data-state="speaking"] .hf-bars { color: var(--saffron); }
+.hf-pill[data-state="speaking"] .hf-bars span {
+  animation: hf-wave 0.8s ease-in-out infinite;
+}
+.hf-pill[data-state="speaking"] .hf-bars span:nth-child(2) { animation-delay: 0.1s; }
+.hf-pill[data-state="speaking"] .hf-bars span:nth-child(3) { animation-delay: 0.2s; }
+.hf-pill[data-state="speaking"] .hf-bars span:nth-child(4) { animation-delay: 0.3s; }
+.hf-pill[data-state="speaking"] .hf-bars span:nth-child(5) { animation-delay: 0.4s; }
+
+.hf-pill[data-state="note"] {
+  background: #f6ecdf;
+  color: var(--muted);
+}
+
+@keyframes hf-dot {
+  50% { transform: scaleY(0.3); opacity: 0.5; }
+}
+
+/* Track 4: Sartaj replies, Punjabi | English side by side */
+.bubble.split {
+  max-width: 100%;
+  width: 100%;
+}
+
+.reply-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.reply-col {
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: #fbf4ea;
+}
+
+.reply-col.english-col {
+  background: var(--leaf-soft);
+  border-left: 3px solid rgba(47, 107, 79, 0.35);
+}
+
+.reply-col.punjabi-col {
+  border-left: 3px solid rgba(196, 81, 26, 0.35);
+}
+
+.col-head {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--saffron-deep);
+}
+
+.english-col .col-head { color: var(--leaf); }
+
+.reply-col .roman {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.reply-col .gurmukhi {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.reply-col .english {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.reply-col .col-note {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.bubble.split .coach {
+  margin-top: 10px;
+  font-size: 14px;
+}
+
+@media (max-width: 380px) {
+  .reply-split { gap: 8px; }
+  .reply-col { padding: 7px 8px; }
+  .reply-col .roman, .reply-col .gurmukhi { font-size: 16px; }
+  .reply-col .english { font-size: 15px; }
+  .talk-controls { gap: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .handsfree-btn .handsfree-icon span,
+  .hf-pill .hf-bars span { animation: none !important; }
+}

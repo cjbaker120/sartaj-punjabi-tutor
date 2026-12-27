@@ -114,7 +114,7 @@
         <section class="hero compact">
           <p class="kicker">Track 4</p>
           <h2>Free conversation</h2>
-          <p class="lede">Tap the mic and speak in Punjabi, English, or a mix of both. Sartaj replies naturally out loud.</p>
+          <p class="lede">Tap the mic and speak in Punjabi, English, or a mix of both, or start hands-free and just talk back and forth. Sartaj replies naturally out loud.</p>
         </section>
         <div class="thread" id="thread" aria-live="polite"></div>
         <form class="demo-type hidden" id="talkDemoForm">
@@ -126,9 +126,29 @@
         </form>
         <section class="recorder sticky-rec">
           <p class="record-status" id="talkStatus">Tap to speak</p>
-          <button class="mic" id="talkMicBtn" type="button" aria-pressed="false" aria-label="Start recording">
-            <span class="mic-core"></span>
-          </button>
+          <div class="talk-controls">
+            <div class="talk-control">
+              <button class="mic" id="talkMicBtn" type="button" aria-pressed="false" aria-label="Start recording">
+                <span class="mic-core"></span>
+              </button>
+              <span class="control-label">Tap to speak</span>
+            </div>
+            <div class="talk-control">
+              <button class="handsfree-btn" id="handsFreeBtn" type="button" aria-pressed="false">
+                <span class="handsfree-icon" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span>
+                </span>
+                <span id="handsFreeBtnLabel">Start hands-free</span>
+              </button>
+              <span class="control-label">No tapping needed</span>
+            </div>
+          </div>
+          <div class="hf-pill hidden" id="handsFreePill" data-state="idle" role="status" aria-live="polite">
+            <span class="hf-bars" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span>
+            </span>
+            <span id="handsFreePillText">Listening — just speak</span>
+          </div>
           <p class="timer" id="talkTimer">0:00</p>
         </section>
       </main>
