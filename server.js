@@ -153,7 +153,29 @@ app.post("/api/converse", upload.single("audio"), async (req, res) => {
     }
 
     const reply = await sarvam.converse({ heardRoman, heardGurmukhi, history });
-    res.json({ demo: !sarvam.isLive(), ...reply });
+    // Bundle the spoken reply audio so Track 4 does not need a second /api/tts round trip.
+    // If TTS fails, still return the text reply.
+    let audio = {};
+    if (sarvam.isLive()) {
+      try {
+        const spoken = String(reply.ttsText || reply.spokenText || reply.replyRoman || "").trim();
+        if (spoken) {
+          const made = await sarvam.synthesize({
+            text: spoken,
+            languageCode: reply.ttsLanguage === "en-IN" ? "en-IN" : "pa-IN",
+            pace: "normal",
+          });
+          audio = {
+            audioBase64: made.audioBase64,
+            audioMime: made.mimeType || "audio/wav",
+            mimeType: made.mimeType || "audio/wav",
+          };
+        }
+      } catch (ttsError) {
+        console.warn("Track 4 TTS failed; returning text reply only:", ttsError.message);
+      }
+    }
+    res.json({ demo: !sarvam.isLive(), ...reply, ...audio });
   } catch (error) {
     sendError(res, error, 502);
   } finally {
