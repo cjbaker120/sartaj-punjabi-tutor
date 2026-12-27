@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f4eadc" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <title>Sartaj — Interactive Punjabi Tutor</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560;9..144,700&family=Nunito+Sans:wght@400;600;700;800&family=Noto+Sans+Gurmukhi:wght@500;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <button class="icon-btn hidden" id="backBtn" type="button" aria-label="Back to tracks">
+          ←
+        </button>
+        <div class="brand">
+          <span class="mark" aria-hidden="true">ਸ</span>
+          <div>
+            <p class="eyebrow">Interactive Punjabi Tutor</p>
+            <h1>Sartaj</h1>
+          </div>
+        </div>
+        <button class="chip" id="gurmukhiToggle" type="button" aria-pressed="false">
+          Gurmukhi
+        </button>
+      </header>
+
+      <p class="banner hidden" id="modeBanner" role="status"></p>
+
+      <main id="homeView">
+        <section class="hero">
+          <p class="kicker">Sat sri akaal, Clayton</p>
+          <h2>Speak it, then let Sartaj coach the line.</h2>
+          <p class="lede">
+            Practice the Punjabi you actually use with Gagan. Lines show in plain roman letters.
+            Turn on Gurmukhi whenever you want the script.
+          </p>
+        </section>
+        <section class="track-list" id="trackList" aria-label="Practice tracks"></section>
+      </main>
+
+      <main id="practiceView" class="hidden">
+        <div class="practice-head">
+          <p class="kicker" id="practiceTrackLabel"></p>
+          <p class="progress-label" id="practiceCount"></p>
+        </div>
+        <div class="meter" aria-hidden="true"><span id="practiceMeter"></span></div>
+
+        <article class="card prompt-card">
+          <p class="label">Say this in Punjabi</p>
+          <h2 id="englishPrompt"></h2>
+          <p class="focus" id="focusLine"></p>
+          <div class="model" id="modelBlock">
+            <p class="roman" id="modelRoman"></p>
+            <p class="gurmukhi hidden" id="modelGurmukhi"></p>
+          </div>
+          <button class="text-btn" id="hintBtn" type="button">Show hint</button>
+          <p class="hint hidden" id="hintText"></p>
+          <div class="play-row">
+            <button class="secondary" id="playNormalBtn" type="button">Play model</button>
+            <button class="secondary" id="playSlowBtn" type="button">Play slow</button>
+          </div>
+        </article>
+
+        <section class="recorder">
+          <p class="record-status" id="recordStatus">Tap to speak</p>
+          <button class="mic" id="micBtn" type="button" aria-pressed="false" aria-label="Start recording">
+            <span class="mic-core"></span>
+          </button>
+          <p class="timer" id="recordTimer">0:00</p>
+        </section>
+
+        <form class="demo-type hidden" id="demoForm">
+          <label for="demoTranscript">Demo mode: type what you said if the mic cannot be scored</label>
+          <div class="demo-row">
+            <input id="demoTranscript" name="transcript" autocomplete="off" placeholder="main roti khaanda haan" />
+            <button class="secondary" type="submit">Check</button>
+          </div>
+        </form>
+
+        <article class="card result hidden" id="resultCard">
+          <p class="verdict" id="verdictLabel"></p>
+          <p class="score" id="scoreLine"></p>
+          <p class="label">Sartaj heard</p>
+          <p class="roman" id="heardRoman"></p>
+          <p class="gurmukhi hidden" id="heardGurmukhi"></p>
+          <p class="label">What was right</p>
+          <p id="whatWasRight"></p>
+          <p class="label">Corrections</p>
+          <ul id="corrections"></ul>
+          <div class="play-row">
+            <button class="secondary" id="replayCoachBtn" type="button">Hear coaching</button>
+            <button class="secondary" id="replayModelBtn" type="button">Hear model</button>
+          </div>
+          <div class="action-row">
+            <button class="secondary" id="tryAgainBtn" type="button">Try again</button>
+            <button class="primary" id="nextBtn" type="button">Next</button>
+          </div>
+        </article>
+      </main>
+
+      <main id="talkView" class="hidden">
+        <section class="hero compact">
+          <p class="kicker">Track 4</p>
+          <h2>Free conversation</h2>
+          <p class="lede">Speak naturally. Sartaj answers in Punjabi, then gives a short English note.</p>
+        </section>
+        <div class="thread" id="thread" aria-live="polite"></div>
+        <form class="demo-type hidden" id="talkDemoForm">
+          <label for="talkTranscript">Demo mode: type your reply</label>
+          <div class="demo-row">
+            <input id="talkTranscript" autocomplete="off" placeholder="type a short reply" />
+            <button class="secondary" type="submit">Send</button>
+          </div>
+        </form>
+        <section class="recorder sticky-rec">
+          <p class="record-status" id="talkStatus">Tap to speak</p>
+          <button class="mic" id="talkMicBtn" type="button" aria-pressed="false" aria-label="Start recording">
+            <span class="mic-core"></span>
+          </button>
+          <p class="timer" id="talkTimer">0:00</p>
+        </section>
+      </main>
+    </div>
+    <script src="/app.js"></script>
+  </body>
+</html>
